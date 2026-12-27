@@ -66,7 +66,7 @@ int film_scene(float t) { int s = SCENES - 1; while (s && t < plan[s].bar * BAR)
 static const struct { float from, to; int x, y; const char* s; bool plate; } words[] = {
     {.75f, 1.95f, 0, 384, "no card in the slot.", false},
     {2.4f, 3.9f, 0, 384, "no files.", false},
-    {4.6f, 7.5f, 0, 384, "there is only a line.", false},
+    {4.6f, 7.5f, 0, 384, "there is only a line.", true},
     {10.4f, 11.7f, 0, 392, "a demo in one line", false},
     {12.8f, 15.6f, 0, 34, "it goes for a walk.", false},
     {25.0f, 28.6f, 40, 34, "a record is one line.", false},

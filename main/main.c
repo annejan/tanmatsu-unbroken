@@ -37,6 +37,7 @@
 #include "tpk_crashlog.h"
 #if TEST
 #include <dirent.h>
+#include <unistd.h>
 #include "esp_vfs_fat.h"
 #endif
 static const char TAG[] = "unbroken";
@@ -56,7 +57,7 @@ static i2s_chan_handle_t i2s; static volatile bool sound_run, clock_ok; static v
 static void sound_task(void* arg) {
     (void)arg; static int16_t block[HALF * 4]; i2s_chan_info_t info = {0}; i2s_channel_get_info(i2s, &info); const int dma = (int)(info.total_dma_buf_size / 4); int64_t written = 0; int at = song_from; int blocks = 0;
     while (sound_run) {
-        const int made = __atomic_load_n(&song.made, __ATOMIC_ACQUIRE); bool ok = at + HALF + 8 <= made || (made >= song.frames && at + HALF + 8 <= song.frames);
+        const int made = __atomic_load_n(&song.made, __ATOMIC_ACQUIRE); bool ok = at + HALF + 16 <= made || (made >= song.frames && at + HALF + 8 <= song.frames);
         if (ok && !TEST) rate2(song.stereo + at * 2 + 12, block, HALF); else memset(block, 0, sizeof block);     // six frames on: rate2 looks back
         if (!ok && at + HALF + 8 < song.frames) gaps++;
         at += HALF; size_t left = sizeof block; const uint8_t* p = (const uint8_t*)block;
@@ -115,7 +116,9 @@ static void keys(QueueHandle_t q) {
 
 // ---- how many refreshes a picture of each scene stays: one is 60 a second ----
 static struct { uint32_t n, us, worst, points, draw, late; } sum[SCENES];
+#if TEST
 static float stops[16]; static int nstops; static uint16_t* kept[16];
+#endif
 #if TEST
 static void save(const char* name, const uint16_t* p) {     // runs of 16-bit pixels: count, pixel
     FILE* f = fopen(name, "wb"); if (!f) { ESP_LOGE(TAG, "%s not written", name); return; }
@@ -139,6 +142,7 @@ static void film_task(void* arg) {
                   v[0] += (uint32_t)(y - x); v[1] += film_us_points; v[2] += line_stats.us_bin; v[3] += line_stats.us_draw; v[4] += line_stats.ink[0]; v[5] += line_stats.ink[1]; v[6] += line_stats.post[0]; v[7] += line_stats.colour[0]; v[8] += line_stats.colour[1]; v[9] += (uint32_t)(z - y); tpk_crashlog_progress(); }
               ESP_LOGI(TAG, "BENCH bar %5.1f %-7s %6.2f ms: points %5.2f bin %5.2f draw %6.2f (ink %6.2f %6.2f post %5.2f colour %5.2f %5.2f) flip %5.2f | %5u segs %7u px %4u cells", b, film_names[film_scene(b * BAR)], v[0] / 1e4f, v[1] / 1e4f, v[2] / 1e4f, v[3] / 1e4f, v[4] / 1e4f, v[5] / 1e4f, v[6] / 1e4f, v[7] / 1e4f, v[8] / 1e4f, v[9] / 1e4f, (unsigned)line_stats.segments, (unsigned)line_stats.pixels, (unsigned)line_stats.cells); }
           leave(); }
+      if (!strcmp(first, "clean")) { fclose(f); remove("/int/unbroken/run.txt"); rmdir("/int/unbroken"); leave(); }      // nothing of the tests stays
       if (!strcmp(first, "crash")) abort();
       if (!strcmp(first, "hang")) for (;;) vTaskDelay(1);
       if (f) { rewind(f); if (fscanf(f, "%f %f %127s", &from, &to, list) >= 2) to *= BAR; else to = 1e9f; from *= BAR; fclose(f); for (char* c = list; *c && nstops < 16;) { char* e; stops[nstops] = strtof(c, &e); if (e == c) break; if ((kept[nstops] = plat_big(W * H * 2))) nstops++; c = *e == ',' ? e + 1 : e; } }
@@ -150,7 +154,10 @@ static void film_task(void* arg) {
     leds_run = 1; if (xTaskCreatePinnedToCore(leds_task, "leds", 3072, NULL, 2, NULL, 0) != pdPASS) leds_run = 0;
     while (!clock_ok) vTaskDelay(1);
     ESP_LOGI(TAG, "Ready in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", (int)((now_us() - a) / 1000), (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-    uint32_t last = panel_refreshes() + 1, pictures = 0, sec = 0, all_late = 0; int64_t beat = now_us(), began = beat; int stop_i = 0; float slowest = 1e9f; uint32_t sec_us = 0, sec_worst = 0, sec_pts = 0;
+    uint32_t last = panel_refreshes() + 1, pictures = 0, sec = 0, all_late = 0; int64_t beat = now_us(), began = beat; float slowest = 1e9f; uint32_t sec_us = 0, sec_worst = 0, sec_pts = 0;
+#if TEST
+    int stop_i = 0;
+#endif
     for (;;) {
         keys(q); const int i = panel_free(); const uint32_t c = panel_refreshes(); float t = film_time(panel_time(last));
         uint32_t want = last + film_pace(maxf(t, 0)); if ((int32_t)(want - c) < 2) want = c + 2; t = maxf(film_time(panel_time(want)), 0); if (t >= to || t >= T_END) break;
