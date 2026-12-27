@@ -113,7 +113,7 @@ static void keys(QueueHandle_t q) {
 }
 
 // ---- how many refreshes a picture of each scene stays: one is 60 a second ----
-static const uint8_t every[SCENES] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+static const uint8_t every[SCENES] = {1, 2, 2, 2, 2, 2, 2, 2, 2};
 static struct { uint32_t n, us, worst, points, draw, late; } sum[SCENES];
 static float stops[16]; static int nstops; static uint16_t* kept[16];
 #if TEST

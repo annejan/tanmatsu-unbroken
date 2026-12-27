@@ -14,6 +14,11 @@ typedef struct { float x, y, r, b, c, z; } pt;  // place, half the thickness, ho
 
 enum { OVER = 1, SORT = 2 };        // OVER: covers what lies under it, with a dark edge. SORT: far parts first
 
+// A pixel of a strip: how much line there is in the upper 7 bits, its colour in the next 7, two spare. So the two together are a place in
+// the table of colours, and the larger pixel is the one with more line
+enum { LUT = 128 * 128 };
+#define INK_COLOUR(c) ((uint16_t)((c) >> 1 << 2))       // c: 0 to 255, 255 is the words' own
+#define INK(v, c) ((uint16_t)(((v) << 8 & 0xfe00) | INK_COLOUR(c)))
 void line_init(void);
 void line_begin(void);
 void line_glow(float core, float halo, float reach);    // the profile of what follows: halo (0 to 1) at the edge, reach in pixels

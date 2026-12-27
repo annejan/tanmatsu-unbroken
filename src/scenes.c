@@ -150,21 +150,22 @@ INLINE pt on_disc(float X, float Y, float Z, float r, float b, float c) {
 #define NEEDLE (-.62f)
 #define OUTER 218.0f
 #define PITCH 15.5f
+enum { STEPS = 200, FRESH = 3 * 360 };                              // the first three turns from the needle on have a point every 5 ms, older ones every 10
 static HOT void groove_half(int who) {
-    enum { STEPS = 200 }; const float step = 1.0f / STEPS, now = R_.now, st = R_.st, lift = R_.lift, beat = R_.beat; const int m = R_.m, a_ = who ? m / 2 : 0, b_ = who ? m : m / 2;
+    const float step = 1.0f / STEPS, now = R_.now, st = R_.st, lift = R_.lift, beat = R_.beat; const int m = R_.m, a_ = who ? m / 2 : 0, b_ = who ? m : m / 2;
     for (int i = a_; i < b_; i++) {
-        const float u = (float)i * step, at_ = now - u, a = NEEDLE + PI2 * u / TURN, r = OUTER - PITCH * at_ / TURN; const float s = at_ > 0 ? heard(song.groove, R_.size, (R_.t - u) * 441) : 0;
-        const float rr = minf(r, OUTER) + s * 7.0f * (1 - .55f * st), up = s * 40 * st + lift * lift * u * 26 * fsin(u * 1.3f + R_.t * 2);
+        const float u = i < FRESH ? (float)i * step : (float)(2 * i - FRESH) * step, at_ = now - u, a = NEEDLE + PI2 * u / TURN, r = OUTER - PITCH * at_ / TURN; const float s = at_ > 0 ? heard(song.groove, R_.size, (R_.t - u) * 441) : 0;
+        const float rr = minf(r, OUTER) + s * 7.0f * (1 - .55f * st), up = s * 30 * st + lift * lift * u * 26 * fsin(u * 1.3f + R_.t * 2);
         R_.p[i] = on_disc(rr * fcos(a), rr * fsin(a), up, 2.5f + (i < 40 ? (float)(40 - i) * .06f * (1 + beat) : 0), minf(1, .62f + .38f * fexpn(u * 1.1f) + (s < 0 ? -s : s) * .4f), minf(4 + 250 * (1 - fexpn(u * .24f)), 250));
     }
 }
 int scene_record(float t, pt* p) {
     const float bar = t / BAR, t0 = B_RECORD * BAR, tilt = 1.02f * smooth(25.6f, 28, bar) * (1 - smooth(30.6f, 32.2f, bar)), spin = .5f * fsin((bar - 24) * .5f) * smooth(26, 28, bar); int n = 0;
-    R_.t = t; R_.now = t - t0; R_.ct = fcos(tilt); R_.st = fsin(tilt); R_.cs = fcos(spin); R_.sn = fsin(spin); R_.zoom = 1 + .28f * smooth(27, 30, bar) * (1 - smooth(30.6f, 32, bar)); R_.lift = smooth(30.8f, 32.6f, bar); R_.beat = song_kick(t); R_.size = song.frames / GROOVE_DIV;
+    R_.t = t; R_.now = t - t0; R_.ct = fcos(tilt); R_.st = fsin(tilt); R_.cs = fcos(spin); R_.sn = fsin(spin); R_.zoom = 1 + .24f * smooth(27, 30, bar) * (1 - smooth(30.6f, 32, bar)); R_.lift = smooth(30.8f, 32.6f, bar); R_.beat = song_kick(t); R_.size = song.frames / GROOVE_DIV;
     // the arm: from outside the picture to the needle, and there it is the groove
     const float now = maxf(R_.now, 0), rn = OUTER - PITCH * now / TURN, nx = rn * fcos(NEEDLE), ny = rn * fsin(NEEDLE); const float arm = (1 - smooth(30.4f, 31.2f, bar)) * smooth(24.0f, 24.5f, bar);
     if (arm > .01f) { static const float v[3][2] = {{560, -330}, {330, -190}, {290, -40}}; for (int i = 0; i < 12; i++) { const float f = (float)i / 11, a = (1 - f) * (1 - f), b = 2 * f * (1 - f), c = f * f; p[n++] = on_disc(v[0][0] * a + v[1][0] * b + nx * c + (1 - arm) * 300, v[0][1] * a + v[2][1] * b * .9f + ny * c - (1 - arm) * 200, 46 * b * 1.3f, 4.2f, .8f * arm, 8); } }
-    R_.m = (int)((now + TURN) * 200) + 1; R_.p = p + n; plat_both(groove_half); scene_reach = mixf(7, 4, smooth(25, 27, bar)); return n + R_.m;
+    R_.m = (int)((now + TURN) * STEPS) + 1; if (R_.m > FRESH) R_.m = FRESH + (R_.m - FRESH) / 2; R_.p = p + n; plat_both(groove_half); scene_reach = mixf(7, 3, smooth(25, 27, bar)); return n + R_.m;
 }
 
 static void axis(float s, float* x, float* y) { *x = 1.9f * fsin(s * .21f) + .8f * fsin(s * .47f + 1); *y = 1.3f * fsin(s * .27f + 2) + .5f * fcos(s * .55f); }
@@ -212,10 +213,10 @@ static HOT void knit_half(int who) {
 }
 int scene_knit(float t, pt* p) {
     const float bar = t / BAR, b = bar - B_KNIT, made = clampf(1.4f + (b < 2 ? b * .8f : 1.6f + (b - 2) * 2.9f), 0, ROWS), pull = maxf(0, bar - B_PULL), left = ROWS - ROWS * powf(clampf(pull / 3.7f, 0, 1), 1.7f);
-    const float rows = minf(made, left), Z = mixf(3.0f, 1, smooth(1.6f, 4.6f, b)); const float sx = 34, sy = 29;
+    const float rows = minf(made, left), Z = mixf(3.0f, .95f, smooth(1.6f, 4.6f, b)); const float sx = 34, sy = 29;
     // the camera stays with the needle while it is near
     const float tip_x = (fmodf(rows, 2) < 1 ? fract(rows) : 1 - fract(rows)) * COLS * sx, near = clampf((Z - 1) / 1.6f, 0, 1); const float wx = mixf(COLS * sx / 2, clampf(tip_x, 130, COLS * sx - 130), near), wy = mixf(ROWS * sy / 2 - 4, rows * sy - 8, near);
-    const int each = Z > 1.8f ? 24 : Z > 1.25f ? 16 : 11; int n = (int)(rows * COLS * (float)each); if (n > MAXP - 60) n = MAXP - 60;
+    const int each = Z > 1.8f ? 24 : Z > 1.25f ? 16 : 9; int n = (int)(rows * COLS * (float)each); if (n > MAXP - 60) n = MAXP - 60;
     K = (typeof(K)){t, rows, pull, wx, wy, Z, each, n, p}; plat_both(knit_half);
     // the thread that goes on from the last stitch: to the ball, or to the one who pulls
     if (!n) { p[n] = at(400 - wx * Z, 240 + (wy - 6) * Z, 6.4f, .86f, 10); p[n].z = -1; n++; }
@@ -239,7 +240,7 @@ static HOT void fill_half(int who) {
         const int i = few ? bends[e] : e; float x = hx[k][i], y = hy[k][i];
         if (in < 1) { const int j = i >> 2, j1 = j + 1 < n / 4 ? j + 1 : j; const float q = ((float)(i & 3) - 1.5f) * .25f; float ox = hx[k - 1][j], oy = hy[k - 1][j]; if (q > 0) { ox += (hx[k - 1][j1] - ox) * q; oy += (hy[k - 1][j1] - oy) * q; } else if (j) { ox += (hx[k - 1][j - 1] - ox) * -q; oy += (hy[k - 1][j - 1] - oy) * -q; } x = mixf(ox, x, in); y = mixf(oy, y, in); }
         const float dx = x - 400, dy = y - 240, d = sqrtf(dx * dx + dy * dy), ripple = .5f + .5f * fsin(d * .021f - F_.phase * 3.14159f), blob = .5f + .5f * fsin(x * .013f + t * 1.3f) * fsin(y * .017f - t * 1.1f); const float f = (float)i * one;
-        F_.p[e] = at(x, y, F_.r * (.55f + .75f * mixf(blob, ripple, .5f) + .18f * F_.kick), .50f + .46f * blob * ripple + .15f * F_.kick, fract(f * 1.5f - t * .16f + blob * .12f) * 254);
+        F_.p[e] = at(x, y, F_.r * (.55f + .75f * mixf(blob, ripple, .5f) + .18f * F_.kick), .50f + .46f * blob * ripple + .15f * F_.kick, fract(f * 1.5f - t * .16f + blob * .12f) * 252);
     }
 }
 int scene_fill(float t, pt* p) {
@@ -249,9 +250,10 @@ int scene_fill(float t, pt* p) {
 }
 
 // ---- 7: the eye: one spiral line, thick where the picture is dark (after Claude Mellan, 1649) ----
-enum { EYE_N = 8000 }; static float *ea, *er; static uint8_t* fibre;
+enum { EYE_N = 6400 }; static float *ea, *er; static uint8_t* fibre;
 static struct { float open, gx, gy, pupil, shut; } eye;
 static float lid62[258], lid80[258];
+static uint8_t* skin_map; enum { SKIN_W = 408, SKIN_H = 246 };          // the open eye's surroundings, a place for each 2 x 2 pixels: they do not move
 static HOT float eye_dark(float x, float y, float* c) {       // 0: paper, 1: ink
     const float u = x / 318; *c = 0; const float lid = 1 - u * u, au = (u < 0 ? -u : u) * 256; const int iu = au < 256 ? (int)au : 256; const float up = lid > 0 ? -128 * eye.open * lid62[iu] + 26 * (1 - eye.open) * lid : 0, dn = lid > 0 ? 74 * lid80[iu] * (.55f + .45f * eye.open) : 0;
     const float skew = 14 * u; const float yy = y + skew;
@@ -260,8 +262,9 @@ static HOT float eye_dark(float x, float y, float* c) {       // 0: paper, 1: in
         const float hx_ = dx + 34, hy_ = dy + 36, h = hx_ * hx_ + hy_ * hy_; if (h < 15 * 15) return 0; if (h < 19 * 19) return .5f;
         if (d < eye.pupil) return 1;
         if (d < 100) { const int a = (int)((fatan2(dy, dx) + 3.14159f) * (256 / PI2)) & 255; const float q = (d - eye.pupil) / (100 - eye.pupil); *c = 62 + 60 * q; const float f = (float)fibre[a] / 255; const float v = d > 90 ? .95f : .40f + .42f * f * (1 - q * .5f) + .25f * (1 - smooth(0, .18f, q)) - .22f * smooth(-20, 90, dy); return minf(1, v + shade * .7f); }
-        const float corner = u * u * .42f; *c = (u < 0 ? -u : u) > .72f ? 190 : 0; return .05f + corner + shade + .10f * smooth(dn - 26, dn, yy);
+        const float corner = u * u * .38f; *c = (u < 0 ? -u : u) > .73f + yy * yy * 3.6e-5f ? 190 : 0; return .05f + corner + shade + .10f * smooth(dn - 26, dn, yy);
     }
+    if (skin_map && eye.open >= 1 && eye.shut >= 1) { const int mx = (int)((x + 408) * .5f), my = (int)((y + 262) * .5f); if (mx >= 0 && mx < SKIN_W && my >= 0 && my < SKIN_H) return (float)skin_map[my * SKIN_W + mx] * (1.0f / 255); }
     const float skin = .15f + .10f * minf(u * u, 1.2f);
     if (lid > -.30f) {
         const float over = lid > 0 ? up : 0, below = lid > 0 ? dn : 0; const float a = over - yy, b = yy - below;
@@ -304,7 +307,8 @@ bool scenes_init(void) {
     for (int k = 0; k <= FINEST; k++) { const int n = 15 << (2 * k); if (!(hx[k] = plat_big((size_t)n * 4)) || !(hy[k] = plat_big((size_t)n * 4))) return false; for (int i = 0; i < n; i++) hilbert(k, (uint32_t)i, &hx[k][i], &hy[k][i]); }
     { const int n = 15 << (2 * FINEST); const float *x = hx[FINEST], *y = hy[FINEST]; if (!(bends = plat_big((size_t)n * 2))) return false; for (int i = 0; i < n; i++) if (!i || i == n - 1 || fabsf(x[i - 1] + x[i + 1] - 2 * x[i]) + fabsf(y[i - 1] + y[i + 1] - 2 * y[i]) > .1f) bends[nbends++] = (uint16_t)i; }
     ea = plat_big(EYE_N * 4); er = plat_big(EYE_N * 4); fibre = plat_fast(256); if (!ea || !er || !fibre) return false;
-    const float pitch = 8.6f; for (int i = 0; i < EYE_N; i++) { const float len = (float)i * 11.8f, a = sqrtf(2 * len * PI2 / pitch), r = pitch * a / PI2; ea[i] = r * fcos(a); er[i] = r * fsin(a); }
+    const float pitch = 9.0f; float len = 0; for (int i = 0; i < EYE_N; i++) { const float a = sqrtf(2 * len * PI2 / pitch), r = pitch * a / PI2; ea[i] = r * fcos(a); er[i] = r * fsin(a); len += 3.6f + .046f * r; }     // short pieces where it turns fast
     for (int i = 0; i < 256; i++) { float v = 0; for (int o = 0; o < 4; o++) { const int q = 16 >> o; const float f = (float)i / (float)q; const int j = (int)f; v += mixf(hashf((uint32_t)(j % (256 / q) + o * 512)), hashf((uint32_t)((j + 1) % (256 / q) + o * 512)), f - (float)j) * (o < 2 ? .3f : .2f); } fibre[i] = (uint8_t)(255 * clampf(v * 1.3f - .15f, 0, 1)); }
+    { uint8_t* m = plat_fast(SKIN_W * SKIN_H); eye.open = eye.shut = 1; if (!m) return false; for (int y = 0; y < SKIN_H; y++) for (int x = 0; x < SKIN_W; x++) { float q; m[y * SKIN_W + x] = (uint8_t)(255 * eye_dark((float)x * 2 - 407, (float)y * 2 - 261, &q)); } skin_map = m; }
     return true;
 }

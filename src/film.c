@@ -29,19 +29,19 @@ static rgb_t colour(int w, int c) {
     }
 }
 static void make_world(int w) {
-    for (int c = 0; c < 256; c++) for (int v = 0; v < 64; v++) {
-        const float x = (float)v / 63; const rgb_t col = colour(w, c); rgb_t o;
+    for (int c = 0; c < 128; c++) for (int v = 0; v < 128; v++) {
+        const float x = (float)v / 127; const rgb_t col = colour(w, c == 127 ? 255 : 2 * c); rgb_t o;
         if (w == PAPER) o = mix3(ground[w], col, minf(x * 1.15f, 1));
         else if (w == WOOL) o = x < .55f ? mix3(ground[w], mix3(ground[w], col, .75f), x / .55f) : mix3(mix3(ground[w], col, .75f), mix3(col, (rgb_t){255, 250, 240}, .16f), (x - .55f) / .45f);
         else { const float h = w == VINYL ? .45f : .62f; o = x < .62f ? mix3(ground[w], col, powf(x / .62f, 1.15f)) : mix3(col, (rgb_t){255, 255, 255}, (x - .62f) / .38f * h); }
-        worlds[w][v << 8 | c] = rgb565((int)(o.r + .5f), (int)(o.g + .5f), (int)(o.b + .5f));
+        worlds[w][v << 7 | c] = rgb565((int)(o.r + .5f), (int)(o.g + .5f), (int)(o.b + .5f));
     }
 }
-static HOT void mix_worlds(const uint16_t* a, const uint16_t* b, uint32_t k, uint16_t* o) { for (int i = 0; i < 64 * 256; i++) { const uint32_t x = (a[i] | (uint32_t)a[i] << 16) & 0x07e0f81f, y = (b[i] | (uint32_t)b[i] << 16) & 0x07e0f81f, m = (x + (((y - x) * k) >> 5)) & 0x07e0f81f; o[i] = (uint16_t)(m | m >> 16); } }
+static HOT void mix_worlds(const uint16_t* a, const uint16_t* b, uint32_t k, uint16_t* o) { for (int i = 0; i < LUT; i++) { const uint32_t x = (a[i] | (uint32_t)a[i] << 16) & 0x07e0f81f, y = (b[i] | (uint32_t)b[i] << 16) & 0x07e0f81f, m = (x + (((y - x) * k) >> 5)) & 0x07e0f81f; o[i] = (uint16_t)(m | m >> 16); } }
 static void palette(int a, int b, float k) {
     const int q = (int)(32 * k + .5f); if (a == lut_a && b == lut_b && q == lut_k) return;
     lut_a = a; lut_b = b; lut_k = q; uint16_t* o = line_lut();
-    if (q == 0) memcpy(o, worlds[a], 64 * 256 * 2); else if (q == 32) memcpy(o, worlds[b], 64 * 256 * 2); else mix_worlds(worlds[a], worlds[b], (uint32_t)q, o);
+    if (q == 0) memcpy(o, worlds[a], LUT * 2); else if (q == 32) memcpy(o, worlds[b], LUT * 2); else mix_worlds(worlds[a], worlds[b], (uint32_t)q, o);
 }
 
 // ---- the plan: a scene runs from its bar to the next one's, and takes `turn` bars from the last one's shape to its own ----
@@ -96,14 +96,14 @@ static HOT void water(uint16_t* s, int x0) {
         for (int y = SHORE; y < H; y++) {
             const int d = y - SHORE; int src = SHORE - 1 - d - ((swell[d] * 3 + wa * (d >> 2) / 24 + wb * (d >> 2) / 40) >> 8);
             if (src > SHORE - 1) src = 2 * (SHORE - 1) - src; if (src < 0) src = 0;
-            const uint32_t v = p[src], k = (uint32_t)(150 - d * 70 / (H - SHORE)); const uint32_t w = v ? ((v >> 8) * k >> 8) << 8 | 128 | (v & 127) : 0; if (w > p[y]) p[y] = (uint16_t)w;
+            const uint32_t v = p[src], k = (uint32_t)(150 - d * 70 / (H - SHORE)); const uint32_t w = v ? ((v >> 9) * k >> 8) << 9 | 256 | (v & 0xfc) : 0; if (w > p[y]) p[y] = (uint16_t)w;
         }
     }
 }
 
 bool film_init(void) {
     line_init(); pa = plat_big(MAXP * sizeof(pt)); pb = plat_big(MAXP * sizeof(pt)); pm = plat_big(MAXP * sizeof(pt)); if (!pa || !pb || !pm) return false;
-    for (int w = 0; w < WORLDS; w++) { if (!(worlds[w] = plat_big(64 * 256 * 2))) return false; make_world(w); }
+    for (int w = 0; w < WORLDS; w++) { if (!(worlds[w] = plat_big(LUT * 2))) return false; make_world(w); }
     return scenes_init();
 }
 static struct { const pt *a, *b; int na, nb, n; float k, spread; pt* o; } M;
@@ -117,14 +117,14 @@ static HOT void morph_half(int who) {
         o[i].r = a0->r * u + b0->r * q; o[i].b = a0->b * u + b0->b * q; o[i].c = q < .5f ? a0->c : b0->c; o[i].z = a0->z * u + b0->z * q;
     }
 }
-static int morph(const pt* a, int na, const pt* b, int nb, float k, float spread, pt* o) { int n = na > nb ? na : nb; if (n > 4200) n = 4200; M = (typeof(M)){a, b, na, nb, n, k, spread, o}; plat_both(morph_half); return M.n; }
+static int morph(const pt* a, int na, const pt* b, int nb, float k, float spread, pt* o) { int n = na > nb ? na : nb; if (n > 2700) n = 2700; M = (typeof(M)){a, b, na, nb, n, k, spread, o}; plat_both(morph_half); return M.n; }
 void film_frame(float t, uint16_t* panel, drawn_t* had, lights_t* lights) {
     const int64_t began = plat_us(); const float bar = t / BAR; const int s = film_scene(t); const float k = s && plan[s].turn > 0 ? (bar - plan[s].bar) / plan[s].turn : 1; const bool turning = s && k < 1;
     line_begin(); scene_reach = 0; int n; const pt* p;
     if (turning) { const int na = plan[s - 1].fn(t, pa), nb = plan[s].fn(t, pb); n = morph(pa, na, pb, nb, k, plan[s].spread, pm); p = pm; }
     else { n = plan[s].fn(t, pa); p = pa; }
     const int last = turning && k < .5f ? s - 1 : s; float reach = scene_reach > 0 && last < SCENES - 1 ? scene_reach : plan[last].reach;
-    if (turning) reach = mixf(plan[s - 1].reach, plan[s].reach, k * k); line_glow(plan[last].core, plan[last].halo, minf(reach, plan[last].halo > 0 ? 99 : 1));
+    if (turning) reach = mixf(plan[s - 1].reach, plan[s].reach, k * k * k * k); line_glow(plan[last].core, plan[last].halo, minf(reach, plan[last].halo > 0 ? 99 : 1));
     line_add(p, n, turning && k < .8f ? 0 : plan[s].flags);
     float wk = turning ? smooth(.1f, .7f, k) : s == 3 ? smooth(24, 24.5f, bar) : 1; if (s == SCENES - 1) wk = smooth(76.0f, 77.2f, bar);
     if (s) palette(plan[s - 1].world, plan[s].world, wk); else palette(NIGHT, NIGHT, 0);
@@ -134,7 +134,7 @@ void film_frame(float t, uint16_t* panel, drawn_t* had, lights_t* lights) {
     line_draw(panel, had);
     if (lights) {       // the light runs along the six LEDs, and the drums are in it
         const float kick = song_kick(t), level = (bar < 2 ? .1f : bar > 77 ? .25f * (1 - smooth(78, 80, bar)) : .30f + .5f * kick); const uint16_t* L = line_lut();
-        for (int i = 0; i < 6; i++) { const float c = fract((float)i / 6 * .5f + t * .11f), on = level * (.45f + .55f * sinf(t * 2.2f + (float)i)); const uint16_t v = L[40 << 8 | (int)(c * 250)]; const float o = maxf(on, .03f) * .5f; lights->led[i][0] = (uint8_t)((v >> 11) * 8 * o); lights->led[i][1] = (uint8_t)((v >> 5 & 63) * 4 * o); lights->led[i][2] = (uint8_t)((v & 31) * 8 * o); }
+        for (int i = 0; i < 6; i++) { const float c = fract((float)i / 6 * .5f + t * .11f), on = level * (.45f + .55f * sinf(t * 2.2f + (float)i)); const uint16_t v = L[80 << 7 | (int)(c * 125)]; const float o = maxf(on, .03f) * .5f; lights->led[i][0] = (uint8_t)((v >> 11) * 8 * o); lights->led[i][1] = (uint8_t)((v >> 5 & 63) * 4 * o); lights->led[i][2] = (uint8_t)((v & 31) * 8 * o); }
         lights->keys = (uint8_t)(bar < 2 ? 0 : 10 + 30 * kick);
     }
 }
