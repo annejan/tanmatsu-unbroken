@@ -60,6 +60,9 @@ The address and undefined-behaviour sanitizers find nothing in `desktop/film cos
 Sound, from the WAV on the PC: peak 0.92, no sample at the limit, no DC (0.0003), -13 to -17 dB RMS from bar 3 on.
 Doubled to 44100 Hz by `rate2()` in the same blocks as on the badge: no clipping, images 35 dB down.
 
+The release settings (no console, `sdkconfigs/release`) ran once as a silent test build, from start to end and back
+to the launcher. On the badge since 06:16: the release build, 365232 bytes, 6 AppFS pages, crc32 5a43e954.
+
 ## Not tested
 
 - The sound by ear, on the badge or anywhere: the owner slept. The release build was never started.
