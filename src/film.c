@@ -49,8 +49,8 @@ static const struct { float bar, turn, spread; scene_fn fn; int world, flags; fl
     {B_DOT, 0, 0, scene_wave, NIGHT, 0, 1, .55f, 20},
     {B_TITLE, 2.4f, 2.2f, scene_title, NIGHT, 0, 1, .50f, 16},
     {B_WALK, 1.3f, 1.2f, scene_walk, DUSK, 0, .96f, .34f, 11},
-    {B_RECORD, .5f, .3f, scene_record, VINYL, 0, 1, .30f, 7},
-    {B_SPRING, .7f, .5f, scene_spring, NEON, 0, 1, .42f, 12},
+    {B_RECORD, 0, 0, scene_record, VINYL, 0, 1, .30f, 7},
+    {B_SPRING, .7f, .5f, scene_spring, NEON, 0, 1, .42f, 9},
     {B_KNIT, .9f, .8f, scene_knit, WOOL, OVER | SORT, 1, 0, 1},
     {B_FILL, .5f, .4f, scene_fill, SPECTRUM, 0, 1, .34f, 7},
     {B_EYE, .5f, .4f, scene_eye, PAPER, 0, 1, 0, 1},
@@ -59,25 +59,26 @@ static const struct { float bar, turn, spread; scene_fn fn; int world, flags; fl
 int film_scene(float t) { int s = SCENES - 1; while (s && t < plan[s].bar * BAR) s--; return s; }
 
 // ---- the words ----
-static const struct { float from, to; int x, y; const char* s; } words[] = {
-    {.75f, 1.95f, 0, 384, "no card in the slot."},
-    {2.4f, 3.9f, 0, 384, "no files."},
-    {4.6f, 7.5f, 0, 384, "there is only a line."},
-    {10.4f, 11.7f, 0, 392, "a demo in one line"},
-    {12.8f, 15.6f, 0, 34, "it goes for a walk."},
-    {25.0f, 28.6f, 40, 34, "a record is one line."},
-    {33.0f, 35.6f, 40, 34, "so is a spring."},
-    {45.2f, 48.0f, 40, 34, "so is a jumper."},
-    {52.3f, 54.6f, 40, 34, "don't pull."},
-    {57.0f, 59.8f, 0, 224, "fold it, and it fills everything."},
-    {65.2f, 67.6f, 30, 34, "it was looking at you"},
-    {67.9f, 70.2f, 30, 34, "all the time."},
+static const struct { float from, to; int x, y; const char* s; bool plate; } words[] = {
+    {.75f, 1.95f, 0, 384, "no card in the slot.", false},
+    {2.4f, 3.9f, 0, 384, "no files.", false},
+    {4.6f, 7.5f, 0, 384, "there is only a line.", false},
+    {10.4f, 11.7f, 0, 392, "a demo in one line", false},
+    {12.8f, 15.6f, 0, 34, "it goes for a walk.", false},
+    {25.0f, 28.6f, 40, 34, "a record is one line.", false},
+    {33.0f, 35.6f, 40, 34, "so is a spring.", true},
+    {45.2f, 48.0f, 40, 34, "so is a jumper.", true},
+    {52.3f, 54.6f, 40, 34, "don't pull.", true},
+    {57.0f, 59.8f, 0, 224, "fold it, and it fills everything.", true},
+    {65.2f, 67.6f, 30, 34, "it was looking at you", true},
+    {67.9f, 70.2f, 30, 34, "all the time.", true},
 };
 static void say(float bar) {
     for (int i = 0; i < (int)(sizeof words / sizeof *words); i++) {
         if (bar < words[i].from || bar > words[i].to) continue;
         const float on = (bar - words[i].from) * BAR, off = (words[i].to - bar) * BAR; const int n = (int)(on * 26), len = (int)strlen(words[i].s); const float a = smooth(0, .3f, off);
-        const int x = words[i].x ? words[i].x : W / 2 - text_width(words[i].s, 2) / 2; line_text((float)x, (float)words[i].y, 2, words[i].s, n, (int)(158 * a), 255, false);
+        const int x = words[i].x ? words[i].x : W / 2 - text_width(words[i].s, 2) / 2; if (words[i].plate) line_plate(x - 14, words[i].y - 6, x + text_width(words[i].s, 2) + 14, words[i].y + 36, smooth(0, .25f, on) * a);
+        line_text((float)x, (float)words[i].y, 2, words[i].s, n, (int)(158 * a), 255, false);
         if (n < len) line_text((float)(x + n * 16), (float)words[i].y, 2, "_", 1, 158, 255, false);
     }
     if (bar > 76.9f) {
@@ -91,7 +92,7 @@ enum { SHORE = 338 }; static float water_t, water_on; static int16_t swell[H - S
 static HOT void water(uint16_t* s, int x0) {
     for (int x = 0; x < STRIP; x++) {
         uint16_t* p = s + x * H; const float X = (float)(x0 + x);
-        const int32_t wa = (int32_t)(256 * sinf(X * .021f + water_t * 1.3f)), wb = (int32_t)(256 * sinf(X * .047f - water_t * 1.9f));
+        const int32_t wa = (int32_t)(256 * fsin(X * .021f + water_t * 1.3f)), wb = (int32_t)(256 * fsin(X * .047f - water_t * 1.9f));
         for (int y = SHORE; y < H; y++) {
             const int d = y - SHORE; int src = SHORE - 1 - d - ((swell[d] * 3 + wa * (d >> 2) / 24 + wb * (d >> 2) / 40) >> 8);
             if (src > SHORE - 1) src = 2 * (SHORE - 1) - src; if (src < 0) src = 0;
@@ -105,28 +106,30 @@ bool film_init(void) {
     for (int w = 0; w < WORLDS; w++) { if (!(worlds[w] = plat_big(64 * 256 * 2))) return false; make_world(w); }
     return scenes_init();
 }
-static HOT int morph(const pt* a, int na, const pt* b, int nb, float k, float spread, pt* o) {
-    const int n = na > nb ? na : nb; const float fa = (float)(na - 1) / (float)(n - 1), fb = (float)(nb - 1) / (float)(n - 1), one = 1.0f / (float)(n - 1), run = k * (1 + spread);
-    for (int i = 0; i < n; i++) {
+static struct { const pt *a, *b; int na, nb, n; float k, spread; pt* o; } M;
+static HOT void morph_half(int who) {
+    const pt *a = M.a, *b = M.b; pt* o = M.o; const int na = M.na, nb = M.nb, n = M.n; const float k = M.k, spread = M.spread; const float fa = (float)(na - 1) / (float)(n - 1), fb = (float)(nb - 1) / (float)(n - 1), one = 1.0f / (float)(n - 1), run = k * (1 + spread);
+    for (int i = who ? n / 2 : 0; i < (who ? n : n / 2); i++) {
         float q = clampf(run - spread * (float)i * one, 0, 1); q = q * q * (3 - 2 * q); const float ia = (float)i * fa, ib = (float)i * fb; const int ja = (int)ia, jb = (int)ib;
         const pt *a0 = &a[ja], *a1 = &a[ja + 1 < na ? ja + 1 : ja], *b0 = &b[jb], *b1 = &b[jb + 1 < nb ? jb + 1 : jb]; const float ka = ia - (float)ja, kb = ib - (float)jb, u = 1 - q;
-        const float swing = 90 * q * u * sinf((float)i * one * 19);         // it swings out on its way, it is a thread
+        const float swing = 90 * q * u * fsin((float)i * one * 19);         // it swings out on its way, it is a thread
         o[i].x = (a0->x + (a1->x - a0->x) * ka) * u + (b0->x + (b1->x - b0->x) * kb) * q + swing * .4f; o[i].y = (a0->y + (a1->y - a0->y) * ka) * u + (b0->y + (b1->y - b0->y) * kb) * q + swing;
         o[i].r = a0->r * u + b0->r * q; o[i].b = a0->b * u + b0->b * q; o[i].c = q < .5f ? a0->c : b0->c; o[i].z = a0->z * u + b0->z * q;
     }
-    return n;
 }
+static int morph(const pt* a, int na, const pt* b, int nb, float k, float spread, pt* o) { int n = na > nb ? na : nb; if (n > 4200) n = 4200; M = (typeof(M)){a, b, na, nb, n, k, spread, o}; plat_both(morph_half); return M.n; }
 void film_frame(float t, uint16_t* panel, drawn_t* had, lights_t* lights) {
     const int64_t began = plat_us(); const float bar = t / BAR; const int s = film_scene(t); const float k = s && plan[s].turn > 0 ? (bar - plan[s].bar) / plan[s].turn : 1; const bool turning = s && k < 1;
-    line_begin(); int n; const pt* p;
+    line_begin(); scene_reach = 0; int n; const pt* p;
     if (turning) { const int na = plan[s - 1].fn(t, pa), nb = plan[s].fn(t, pb); n = morph(pa, na, pb, nb, k, plan[s].spread, pm); p = pm; }
     else { n = plan[s].fn(t, pa); p = pa; }
-    const int last = turning && k < .5f ? s - 1 : s; line_glow(plan[last].core, plan[last].halo, plan[last].reach);
+    const int last = turning && k < .5f ? s - 1 : s; float reach = scene_reach > 0 && last < SCENES - 1 ? scene_reach : plan[last].reach;
+    if (turning) reach = mixf(plan[s - 1].reach, plan[s].reach, k * k); line_glow(plan[last].core, plan[last].halo, minf(reach, plan[last].halo > 0 ? 99 : 1));
     line_add(p, n, turning && k < .8f ? 0 : plan[s].flags);
-    float wk = turning ? smooth(.1f, .7f, k) : 1; if (s == SCENES - 1) wk = smooth(76.0f, 77.2f, bar);
+    float wk = turning ? smooth(.1f, .7f, k) : s == 3 ? smooth(24, 24.5f, bar) : 1; if (s == SCENES - 1) wk = smooth(76.0f, 77.2f, bar);
     if (s) palette(plan[s - 1].world, plan[s].world, wk); else palette(NIGHT, NIGHT, 0);
     water_on = smooth(12.6f, 13.6f, bar) * (1 - smooth(23.0f, 23.4f, bar));
-    if (water_on > .5f) { water_t = t; for (int d = 0; d < H - SHORE; d++) swell[d] = (int16_t)(256 * sinf((float)d * .32f - t * 4.1f + 9 / (1 + (float)d * .05f)) * (.3f + (float)d * .012f)); line_post(water, SHORE, H); }
+    if (water_on > .5f) { water_t = t; for (int d = 0; d < H - SHORE; d++) swell[d] = (int16_t)(256 * fsin((float)d * .32f - t * 4.1f + 9 / (1 + (float)d * .05f)) * (.3f + (float)d * .012f)); line_post(water, SHORE, H); }
     say(bar); film_us_points = (uint32_t)(plat_us() - began);
     line_draw(panel, had);
     if (lights) {       // the light runs along the six LEDs, and the drums are in it

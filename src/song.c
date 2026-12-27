@@ -80,8 +80,7 @@ float song_kick(float t) { const float d = since(t, kick_on); return d < 1 ? exp
 float song_snare(float t) { const float d = since(t, snare_on); return d < 1 ? expf(-d * 9) : 0; }
 
 // ---- the instruments ----
-static FASTDATA float sine[1025];
-INLINE float sin1(float p) { p -= (float)(int)p; if (p < 0) p += 1; const float x = p * 1024; const int i = (int)x; return sine[i] + (sine[i + 1] - sine[i]) * (x - (float)i); }  // of whole turns
+#define sin1 turn_sin
 static float hz(float note) { return 440 * exp2f((note - 69) / 12); }
 INLINE float blep(float p, float d) { if (p < d) { p = p / d; return p + p - p * p - 1; } if (p > 1 - d) { p = (p - 1) / d; return p * p + p + p + 1; } return 0; }
 INLINE float saw(float* p, float d) { *p += d; if (*p >= 1) *p -= 1; return 2 * *p - 1 - blep(*p, d); }
@@ -96,24 +95,26 @@ static void pluck_note(float note, float vol, float pan, float dec, float idx, f
 static float pad_p[4][3], pad_f[4]; static svf_t pad_l, pad_r;
 static float lead_p[3], lead_f = 0, lead_vib; static svf_t lead_s;
 static float bass_p, bass_q, bass_f, bass_env, bass_len; static svf_t bass_s;
-static float kick_t = 9, kick_p, snare_t = 9, snare_p, hat_e, hat_dec, hat_vol, hat_h, sn_b; static svf_t sn_s;
+static float kick_t = 9, kick_p, kick_e, kick_f, sn_e, sn_f, snare_t = 9, snare_p, hat_e, hat_dec, hat_vol, hat_h, sn_b; static svf_t sn_s;
 static float *echo_l, *echo_r; enum { ECHO = 16384 }; static int echo_i;
 enum { LINES = 6 }; static const int room_n[LINES] = {1123, 1291, 1493, 1709, 1931, 2203}; static float* room[LINES]; static int room_i[LINES]; static float room_lp[LINES];
 static float duck = 1, scope_lp1, scope_lp2, crack, pop, hp_l, hp_r; static int step_done, note_i, note_end; static float cur_note, blip_env, blip_p, blip_f, rise_p;
 
+FASTDATA float sine_table[1026];
+void sine_init(void) { for (int i = 0; i < 1026; i++) sine_table[i] = sinf(PI2 * (float)i / 1024); }
 bool song_init(void) {
+    sine_init();
     song.frames = (int)(T_END * RATE) + 64;
     song.stereo = plat_big((size_t)(song.frames + 16) * 4); song.lead = plat_big((size_t)song.frames / LEAD_DIV + 64); song.groove = plat_big((size_t)song.frames / GROOVE_DIV + 64);
     echo_l = plat_big(ECHO * 4); echo_r = plat_big(ECHO * 4); if (!song.stereo || !song.lead || !song.groove || !echo_l || !echo_r) return false;
-    for (int i = 0; i < LINES; i++) if (!(room[i] = plat_big((size_t)room_n[i] * 4))) return false;
-    for (int i = 0; i <= 1024; i++) sine[i] = sinf(PI2 * (float)i / 1024);
+    for (int i = 0; i < LINES; i++) if (!(room[i] = plat_fast((size_t)room_n[i] * 4))) return false;
     step_done = -1; note_i = -1; note_end = 0; cur_note = 50; lead_f = hz(38) * DT; return true;
 }
 static void step(int k) {               // a new 16th
     const int bar = k / 16, s = k & 15; if (bar >= B_END) return; const chord_t* c = &chords[prog[bar]];
     while (k >= note_end && note_i + 1 < NOTES) { note_i++; cur_note = lead_notes[note_i].note; note_end += lead_notes[note_i].len; }
-    if (kick_on(bar, s)) { kick_t = 0; kick_p = 0; }
-    if (snare_on(bar, s)) snare_t = 0;
+    if (kick_on(bar, s)) { kick_t = 0; kick_p = 0; kick_e = kick_f = 1; }
+    if (snare_on(bar, s)) { snare_t = 0; sn_e = sn_f = 1; }
     // the dot's blips, before there is a line
     if (bar < 2 && (s == 0 || s == 8) && k >= 8) { blip_env = 1; blip_f = hz(s ? 86 : 81) * DT; }
     // hats
@@ -153,9 +154,10 @@ static void step(int k) {               // a new 16th
     if (bl > 0) { bass_f = hz((float)(c->bass + bo)) * DT; bass_len = bl; bass_env = 1; }
 }
 static float section(float bar, float a, float b, float in, float over) { return smooth(a - in, a, bar) * (1 - smooth(b - over, b, bar)); }
-bool song_make(void) {
+HOT bool song_make(void) {
     const int at = song.made; if (at >= song.frames) return false;
     const int n = song.frames - at < BLOCK ? song.frames - at : BLOCK; int16_t* o = song.stereo + at * 2;
+    static float kick_fk, kick_ek, sn_ek, sn_fk; if (!at) { kick_fk = expf(-38 * DT); kick_ek = expf(-10 * DT); sn_ek = expf(-20 * DT); sn_fk = expf(-34 * DT); }
     static float lead_oct; const int echo_n = (int)(BEAT * .75f * RATE);
     float cl = 0, cp = 0, cb = 0, vl = 0, vp = 0, lead_send = 0, crk = 0, rise = 0, lead_sub = 0, target = 0, wide = 0, fade = 1, drums = 1;
     for (int i = 0; i < n; i++) {
@@ -189,13 +191,13 @@ bool song_make(void) {
         bass_len -= DT; bass_env *= bass_len > 0 ? .99995f : .9955f; const float bs = saw(&bass_p, bass_f), bq = saw(&bass_q, bass_f * 1.006f); float bass = lowpass(&bass_s, (bs + bq) * .5f, cb, .6f) * bass_env; bass = bass * 2.2f / (1 + fabsf(bass * 2.2f)) * .30f * (.35f + .65f * duck);
         // the drums
         float dr = 0; kick_t += DT; snare_t += DT;
-        if (kick_t < .4f) { kick_p += (46 + 190 * expf(-kick_t * 38)) * DT; if (kick_p >= 1) kick_p -= 1; const float e = expf(-kick_t * 10); float s = sin1(kick_p) * e * 1.5f; s = s / (1 + fabsf(s) * .5f); dr += s * .50f + (kick_t < .004f ? noise() * .12f : 0); }
+        if (kick_t < .4f) { kick_p += (46 + 190 * kick_f) * DT; kick_f *= kick_fk; kick_e *= kick_ek; if (kick_p >= 1) kick_p -= 1; float s = sin1(kick_p) * kick_e * 1.5f; s = s / (1 + fabsf(s) * .5f); dr += s * .50f + (kick_t < .004f ? noise() * .12f : 0); }
         const float ns = noise();
-        if (snare_t < .35f) { snare_p += 188 * DT; if (snare_p >= 1) snare_p -= 1; lowpass(&sn_s, ns, .95f, .8f); dr += sn_s.bd * expf(-snare_t * 20) * .26f + sin1(snare_p) * expf(-snare_t * 34) * .22f; }
+        if (snare_t < .35f) { snare_p += 188 * DT; if (snare_p >= 1) snare_p -= 1; lowpass(&sn_s, ns, .95f, .8f); dr += sn_s.bd * sn_e * .26f + sin1(snare_p) * sn_f * .22f; sn_e *= sn_ek; sn_f *= sn_fk; }
         sn_b = ns - hat_h; hat_h = ns; float hat = 0; if (hat_e > .002f) { hat_e *= hat_dec; hat = sn_b * hat_e * hat_vol * .085f; }
         dr *= drums;
         if (crk > 0) { if ((rnd >> 8 & 0xffff) < 14) pop = .5f + .5f * noise(); pop *= -.72f; crack += (ns - crack) * .12f; dr += (pop * .10f + crack * .011f) * crk; }
-        if (rise > 0) { rise_p += (180 + 1500 * rise * rise) * DT; if (rise_p >= 1) rise_p -= 1; lowpass(&sn_s, ns, .15f + .9f * rise, .5f); const float s = sn_s.bd * rise * rise * .09f + sin1(rise_p) * rise * .018f; pl += s; pr += s; }
+        if (rise > 0) { rise_p += (180 + 1500 * rise * rise) * DT; if (rise_p >= 1) rise_p -= 1; lowpass(&sn_s, ns, .15f + .9f * rise, .5f); const float s = sn_s.bd * rise * rise * .055f + sin1(rise_p) * rise * .018f; pl += s; pr += s; }
         // the echo from side to side, and the room
         const int er = (echo_i - echo_n) & (ECHO - 1); const float el = echo_l[er], ee = echo_r[er]; const float sl = kl * .45f + lead * lead_send, sr = kr * .45f + lead * lead_send * .6f;
         echo_l[echo_i] = sl + ee * .42f; echo_r[echo_i] = sr * .5f + el * .42f; echo_i = (echo_i + 1) & (ECHO - 1);

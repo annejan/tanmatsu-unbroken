@@ -18,3 +18,4 @@ bool scenes_init(void);
 INLINE pt at(float x, float y, float r, float b, float c) { return (pt){x, y, r, b, c, 0}; }
 // a smooth way through n places, `each` points for a piece; returns the points written
 int spline(const float (*v)[2], int n, int each, pt* out);
+extern float scene_reach;       // a scene can ask for a narrower glow than its plan says; 0 when it does not

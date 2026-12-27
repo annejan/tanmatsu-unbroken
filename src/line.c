@@ -4,21 +4,26 @@
 // See line.h. A picture: the scene gives its points, line_add() makes segments and puts each in the lists of
 // the strips it touches, then both cores take strips until none is left.
 #include "line.h"
+#include <stdio.h>
 #include "font.h"
 
-#define DEEP 24                     // pixels of the profile inside the line's edge
-#define FINE 8                      // steps of the profile for a pixel
-#define FAR  26                     // pixels of the profile outside
-#define PROFILE ((DEEP + FAR) * FINE)
-enum { STYLES = 6, MAXS = 20000, MAXREF = 60000, TEXTS = 12 };
+#define MAXR 23.0f                  // half the thickest line
+#define MAXREACH 24.0f              // the widest glow
+enum { STYLES = 6, MAXS = 10000, MAXREF = 40000, TEXTS = 12 };
 
-typedef struct { float x, y, ux, uy, len, r, dr, e0, e1, reach; uint8_t c, bright, style, flags; } seg_t;  // 44 bytes
-static seg_t* seg; static int nseg;
-static uint16_t *refs, *ref_seg; static uint8_t* ref_strip; static int nref;
-static uint32_t starts[STRIPS + 1];
-static FASTDATA uint8_t profile[STYLES][PROFILE + 8]; static float style_reach[STYLES]; static int nstyle;
+// n0 and n1: a segment ends where the next one begins, on the line that halves the corner between them. So the edges and the glow of
+// two pieces meet without a gap, without a bead and without a pixel drawn twice
+typedef struct { float x, y, ux, uy, len, r, dr, reach, wide, n0x, n0y, n1x, n1y; uint8_t c, bright, style, flags; } seg_t;
+// each core makes its own half of the segments and of the strips' lists; the strips draw the first half first
+static seg_t* segs[2]; static int nsegs[2];
+static uint16_t *refss[2], *ref_segs[2]; static uint8_t* ref_strips[2]; static int nrefs[2];
+static uint32_t starts[2][STRIPS + 1];
+static float style_reach[STYLES]; static int nstyle;
 static uint16_t* tile[2]; static uint16_t* lut;
+static struct { int x0, y0, x1, y1; uint32_t k; } plate; static bool plated;
+void line_plate(int x0, int y0, int x1, int y1, float k) { plate.x0 = x0; plate.y0 = y0; plate.x1 = x1; plate.y1 = y1; plate.k = (uint32_t)(256 - 214 * k); plated = k > .01f; }
 static struct { int x, y, scale, chars; char s[52]; uint16_t v; bool over; } texts[TEXTS]; static int ntext;
+static uint16_t heads[8][8] __attribute__((aligned(16))), tails[8][8] __attribute__((aligned(16)));   // masks: from pixel i on, up to pixel i
 static strip_fn post; static int post0, post1;
 static uint16_t* out; static drawn_t* before; static volatile int next_strip;
 static bool ground_new; static uint16_t ground;
@@ -26,55 +31,67 @@ static uint16_t* order; static uint32_t count_pixels[2], count_cells[2];
 line_stats_t line_stats;
 
 void line_init(void) {
-    seg = plat_big(MAXS * sizeof *seg); refs = plat_big(MAXREF * 2); ref_seg = plat_big(MAXREF * 2); ref_strip = plat_big(MAXREF); order = plat_big(MAXS * 2);
+    for (int i = 0; i < 2; i++) { segs[i] = plat_big(MAXS * sizeof(seg_t)); refss[i] = plat_big(MAXREF * 2); ref_segs[i] = plat_big(MAXREF * 2); ref_strips[i] = plat_big(MAXREF); }
+    order = plat_big(MAXP * 2);
     for (int i = 0; i < 2; i++) tile[i] = plat_fast(STRIP * H * 2);
     lut = plat_fast(64 * 256 * 2);
+    for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) { heads[i][j] = j >= i ? 65535 : 0; tails[i][j] = j <= i ? 65535 : 0; }
 }
 uint16_t* line_lut(void) { return lut; }
-void line_begin(void) { nseg = nref = nstyle = ntext = 0; post = NULL; line_glow(1, 0, 0); }
+void line_begin(void) { nsegs[0] = nsegs[1] = nrefs[0] = nrefs[1] = nstyle = ntext = 0; post = NULL; plated = false; line_glow(1, 0, 0); }
 void line_post(strip_fn f, int y0, int y1) { post = f; post0 = y0; post1 = y1; }
+static FASTDATA struct { uint16_t k[6]; } inks[STYLES];       // half a pixel, core, 10, 51, reach, 1 / reach
 void line_glow(float core, float halo, float reach) {
     if (nstyle == STYLES) nstyle--;
-    if (reach > FAR - 2) reach = FAR - 2;
-    uint8_t* p = profile[nstyle]; style_reach[nstyle] = reach < 1 ? 1 : reach;
-    for (int i = 0; i < PROFILE + 8; i++) {
-        const float d = (float)i / FINE - DEEP;                             // pixels from the line's edge, outside is above 0
-        float v = clampf(.5f - d, 0, 1) * (core * (.80f + .20f * smooth(0, 5, -d)));    // the heart is a little brighter than the edge
-        if (halo > 0 && reach > 0 && d > -1) { const float k = clampf(1 - (d + 1) / (reach + 1), 0, 1), g = halo * k * k * k; if (g > v) v = g; }
-        p[i] = (uint8_t)(255 * clampf(v, 0, 1));
-    }
-    nstyle++;
+    if (reach > MAXREACH) reach = MAXREACH; if (reach < 1) { reach = 1; halo = 0; }
+    uint16_t* k = inks[nstyle].k; k[0] = 128; k[1] = (uint16_t)(204 * core); k[2] = 10; k[3] = (uint16_t)(51 * core); k[4] = (uint16_t)(reach * 256); k[5] = (uint16_t)(256 * 255 * cbrtf(halo) / (reach * 256)); style_reach[nstyle] = reach; nstyle++;
 }
-static void add_seg(const pt* a, const pt* b, float e0, float e1, int flags) {
+INLINE void add_seg(int who, const pt* a, const pt* b, const float n[4], float wide, int flags) {
     const float dx = b->x - a->x, dy = b->y - a->y, l2 = dx * dx + dy * dy; const int st = nstyle - 1;
     float bright = (a->b + b->b) * 127.5f; if (bright < 3 && !(flags & OVER)) return; if (bright > 255) bright = 255;
-    const float len = sqrtf(l2), ra = minf(a->r, DEEP - 1), rb = minf(b->r, DEEP - 1), R = maxf(ra, rb) + style_reach[st];
+    const float len = sqrtf(l2), ra = minf(a->r, MAXR), rb = minf(b->r, MAXR), R = (maxf(ra, rb) + style_reach[st]) * wide;
     const float x0 = minf(a->x, b->x) - R, x1 = maxf(a->x, b->x) + R, y0 = minf(a->y, b->y) - R, y1 = maxf(a->y, b->y) + R;
-    if (x1 < 0 || x0 >= W || y1 < 0 || y0 >= H || nseg == MAXS) return;
-    seg_t* s = &seg[nseg]; s->x = a->x; s->y = a->y; s->len = len; s->r = ra; s->reach = style_reach[st]; s->c = (uint8_t)a->c; s->bright = (uint8_t)bright; s->style = (uint8_t)st; s->flags = (uint8_t)flags;
-    if (len < 1e-3f) { s->ux = 1; s->uy = 0; s->dr = 0; s->e0 = s->e1 = -1; }
-    else { const float k = 1 / len; s->ux = dx * k; s->uy = dy * k; s->dr = (rb - ra) * k; s->e0 = e0; s->e1 = e1; }
-    int i0 = (int)maxf(x0, 0) / STRIP, i1 = (int)minf(x1, W - 1) / STRIP; if (nref + i1 - i0 + 1 > MAXREF) return;
-    for (int i = i0; i <= i1; i++) { ref_seg[nref] = (uint16_t)nseg; ref_strip[nref++] = (uint8_t)i; }
-    nseg++;
+    if (x1 < 0 || x0 >= W || y1 < 0 || y0 >= H || nsegs[who] == MAXS) return;
+    seg_t* s = &segs[who][nsegs[who]]; s->x = a->x; s->y = a->y; s->len = len; s->r = ra; s->reach = style_reach[st]; s->c = (uint8_t)a->c; s->bright = (uint8_t)bright; s->style = (uint8_t)st; s->flags = (uint8_t)flags;
+    if (len < 1e-3f) { s->ux = 1; s->uy = 0; s->dr = 0; s->wide = 0; }
+    else { const float k = 1 / len; s->ux = dx * k; s->uy = dy * k; s->dr = (rb - ra) * k; s->wide = wide; s->n0x = n[0]; s->n0y = n[1]; s->n1x = n[2]; s->n1y = n[3]; }
+    int i0 = (int)maxf(x0, 0) / STRIP, i1 = (int)minf(x1, W - 1) / STRIP; int k = nrefs[who]; if (k + i1 - i0 + 1 > MAXREF) return;
+    for (int i = i0; i <= i1; i++) { ref_segs[who][k] = (uint16_t)nsegs[who]; ref_strips[who][k++] = (uint8_t)i; }
+    nrefs[who] = k; nsegs[who]++;
+}
+static struct { const pt* p; int n, flags; } todo;
+// The corner between directions a and b: the normal of the line that halves it. False: too sharp for that
+INLINE bool corner(float ax, float ay, float bx, float by, float* nx, float* ny, float* wide) {
+    const float la = ax * ax + ay * ay, lb = bx * bx + by * by; if (la < 1e-6f || lb < 1e-6f) return true;
+    const float ka = 1 / sqrtf(la), kb = 1 / sqrtf(lb), x = ax * ka + bx * kb, y = ay * ka + by * kb, l = x * x + y * y; if (l < 1.0f) return false;     // more than 120 degrees
+    const float k = 1 / sqrtf(l); *nx = x * k; *ny = y * k; if (2 * k > *wide) *wide = 2 * k; return true;
+}
+static HOT void add_half(int who) {
+    const pt* p = todo.p; const int n = todo.n, flags = todo.flags, a_ = who ? (n - 1) / 2 : 0, b_ = who ? n - 1 : (n - 1) / 2;
+    for (int j = a_; j < b_; j++) {
+        const int i = flags & SORT ? order[j] : j; const pt *a = &p[i], *b = &p[i + 1]; int cap = 0; const float dx = b->x - a->x, dy = b->y - a->y; float wide = 1, m[4] = {dx, dy, dx, dy};
+        if ((a->y < -60 && b->y < -60) || (a->y > H + 60 && b->y > H + 60) || (a->x < -60 && b->x < -60) || (a->x > W + 60 && b->x > W + 60)) continue;
+        if (i == 0 || !corner(a->x - p[i - 1].x, a->y - p[i - 1].y, dx, dy, &m[0], &m[1], &wide)) cap |= 128;
+        if (i == n - 2 || !corner(dx, dy, p[i + 2].x - b->x, p[i + 2].y - b->y, &m[2], &m[3], &wide)) cap |= i == n - 2 ? 64 : 0;
+        add_seg(who, a, b, m, wide, (flags & OVER) | cap);
+    }
 }
 void line_add(const pt* p, int n, int flags) {
-    if (n < 1) return;
-    if (n == 1) { add_seg(p, p, 0, 0, flags | 128); return; }
-    const float reach = style_reach[nstyle - 1];
-    #define ONE(i, first, last) do { const pt *a = &p[i], *b = &p[(i) + 1]; \
-        float e0 = 0, e1 = 0; int cap = 0; const float dx = b->x - a->x, dy = b->y - a->y; \
-        if (first) cap |= 128; else { const float px = a->x - p[(i) - 1].x, py = a->y - p[(i) - 1].y, cr = px * dy - py * dx, dt = px * dx + py * dy; if (dt <= fabsf(cr) * 1.6f) { if (cr || dt) cap |= 128; } else e0 = minf(fabsf(cr) / dt * .5f, 1) * (a->r + reach) + .3f; } \
-        if (last) cap |= 64; else { const float nx = p[(i) + 2].x - b->x, ny = p[(i) + 2].y - b->y, cr = dx * ny - dy * nx, dt = dx * nx + dy * ny; if (dt > fabsf(cr) * 1.6f) e1 = minf(fabsf(cr) / dt * .5f, 1) * (b->r + reach) + .3f; } \
-        add_seg(a, b, e0, e1, (flags & OVER) | cap); } while (0)
-    if (!(flags & SORT)) { for (int i = 0; i < n - 1; i++) ONE(i, i == 0, i == n - 2); return; }
-    float lo = 1e9f, hi = -1e9f; for (int i = 0; i < n; i++) { if (p[i].z < lo) lo = p[i].z; if (p[i].z > hi) hi = p[i].z; }
-    enum { B = 256 }; static uint32_t c[B + 1]; memset(c, 0, sizeof c); const float k = (B - 1) / maxf(hi - lo, 1e-6f);
-    #define BUCKET(i) (B - 1 - (int)((minf(p[i].z, p[(i) + 1].z) - lo) * k))
-    for (int i = 0; i < n - 1; i++) c[BUCKET(i) + 1]++;
-    for (int i = 0; i < B; i++) c[i + 1] += c[i];
-    for (int i = 0; i < n - 1; i++) order[c[BUCKET(i)]++] = (uint16_t)i;
-    for (int j = 0; j < n - 1; j++) { const int i = order[j]; ONE(i, i == 0, i == n - 2); }
+    if (n < 1) return; if (n > MAXP) n = MAXP;
+    if (n == 1) { add_seg(0, p, p, (const float[4]){0}, 1, flags | 128); return; }
+    if (flags & SORT) {
+        float lo = 1e9f, hi = -1e9f; for (int i = 0; i < n; i++) { if (p[i].z < lo) lo = p[i].z; if (p[i].z > hi) hi = p[i].z; }
+        enum { B = 256 }; static uint32_t c[B + 1]; memset(c, 0, sizeof c); const float k = (B - 1) / maxf(hi - lo, 1e-6f);
+        #define BUCKET(i) (B - 1 - (int)((minf(p[i].z, p[(i) + 1].z) - lo) * k))
+        for (int i = 0; i < n - 1; i++) c[BUCKET(i) + 1]++;
+        for (int i = 0; i < B; i++) c[i + 1] += c[i];
+        for (int i = 0; i < n - 1; i++) order[c[BUCKET(i)]++] = (uint16_t)i;
+    }
+    todo.p = p; todo.n = n; todo.flags = flags; plat_both(add_half);
+}
+static HOT void bin_half(int who) {
+    uint32_t c[STRIPS + 1] = {0}; const int n = nrefs[who]; const uint8_t* st = ref_strips[who]; const uint16_t* sg = ref_segs[who]; uint16_t* o = refss[who];
+    for (int i = 0; i < n; i++) c[st[i] + 1]++; for (int i = 0; i < STRIPS; i++) c[i + 1] += c[i]; memcpy(starts[who], c, sizeof c); for (int i = 0; i < n; i++) o[c[st[i]]++] = sg[i];
 }
 int text_width(const char* s, int scale) { return (int)strlen(s) * 8 * scale; }
 void line_text(float x, float y, int scale, const char* s, int chars, int value, int colour, bool over) {
@@ -83,46 +100,103 @@ void line_text(float x, float y, int scale, const char* s, int chars, int value,
     strncpy(texts[ntext].s, s, 51); texts[ntext].v = (uint16_t)((value > 255 ? 255 : value) << 8 | colour); texts[ntext++].over = over;
 }
 
-// One column of one segment's body: a straight run down the strip
-INLINE void run(uint16_t* restrict p, int n, int32_t d, int32_t dd, int32_t r, int32_t rr, const uint8_t* prof, uint32_t bright, uint32_t c) {
-    do {
-        const int32_t a = d >> 31; int32_t e = ((d ^ a) - a) - r; d += dd; r += rr;
-        e >>= 13; if (e < 0) e = 0;
-        const uint32_t v = ((prof[e] * bright) & 0xff00) | c; if (v > *p) *p = (uint16_t)v; p++;
-    } while (--n);
-}
-INLINE void run_over(uint16_t* restrict p, int n, int32_t d, int32_t dd, int32_t r, int32_t rr, const uint8_t* prof, uint32_t bright, uint32_t c) {
-    do {
-        const int32_t a = d >> 31; int32_t e = ((d ^ a) - a) - r; d += dd; r += rr;
-        e >>= 13; if (e < 0) e = 0;
-        const uint32_t v = ((prof[e] * bright) & 0xff00) | c; if (v > *p || e < (DEEP + 2) * FINE) *p = (uint16_t)v; p++;
-    } while (--n);
-}
 INLINE uint32_t cells_of(int y0, int y1) { return (2u << (y1 / CELL)) - (1u << (y0 / CELL)); }
+
+// ---- the pixels: how much line is there at a distance d from its heart, for a line of radius r. All in 1/256 pixel ----
+// x = |d| - r is the distance from the edge. The heart: 128 - x, from 0 to `core`, and up to 51 more in the middle. The glow: the cube
+// of what is left of its reach. The two meet as the larger one, and so do the line and what the strip has already.
+typedef struct {
+    uint16_t k[16];             // in the order the vector code reads them: half a pixel, core, 10, 51, reach, 1 / reach, bright, 0xff00, colour, gap, 8 steps of d, 8 steps of r
+    int16_t  dl[8], rl[8];      // d and r of the eight pixels of a vector, from the first one
+} __attribute__((aligned(16))) ink_t;
+INLINE uint32_t ink(int32_t d, int32_t r, const ink_t* q, int32_t* edge) {
+    const int32_t x = (d < 0 ? -d : d) - r, in = x < 0 ? -x : 0, out = x > 0 ? x : 0; *edge = out;
+    int32_t v = 128 - x; if (v < 0) v = 0; if (v > q->k[1]) v = q->k[1]; int32_t m = in * q->k[2] >> 8; if (m > q->k[3]) m = q->k[3]; v += m;
+    int32_t h = q->k[4] - out; if (h < 0) h = 0; h = h * q->k[5] >> 8; h = (h * h >> 8) * h >> 8; if (h > v) v = h;
+    return ((uint32_t)v * q->k[6] >> 8 & 0xff00) | q->k[8];
+}
+INLINE void ink_set(ink_t* q, const seg_t* s, int32_t dd, int32_t rr) {
+    memcpy(q->k, inks[s->style].k, 12); q->k[6] = (uint16_t)(s->bright << 8); q->k[7] = 0xff00; q->k[8] = s->c; q->k[9] = 2 * 256; q->k[10] = (uint16_t)(dd >> 5); q->k[11] = (uint16_t)(rr >> 5);
+    for (int i = 0; i < 8; i++) { q->dl[i] = (int16_t)(dd * i >> 8); q->rl[i] = (int16_t)(rr * i >> 8); }        // dd and rr: 1/65536 pixel
+}
+static void column_c(uint16_t* p0, int nv, int32_t d, int32_t r, const ink_t* q, const uint16_t* head, const uint16_t* tail, bool over) {
+    int32_t D[8], R[8]; for (int i = 0; i < 8; i++) { D[i] = d + q->dl[i]; R[i] = r + q->rl[i]; }
+    for (int v = 0; v < nv; v++, p0 += 8) for (int i = 0; i < 8; i++) {
+        const uint32_t m = (v ? 0xffff : head[i]) & (v < nv - 1 ? 0xffff : tail[i]); int32_t e; const uint32_t o = ink(D[i], R[i], q, &e) & m; D[i] = (int16_t)(D[i] + (int16_t)q->k[10]); R[i] = (int16_t)(R[i] + (int16_t)q->k[11]);
+        if (over) { if (m && e < q->k[9]) p0[i] = (uint16_t)o; else if (o > p0[i]) p0[i] = (uint16_t)o; } else if (o > p0[i]) p0[i] = (uint16_t)o;
+    }
+}
+#if defined(__riscv) && defined(ESP_PLATFORM)
+#define USE_PIE 1
+// q0 d, q1 r; the rest is work. Addresses in x8 to x15 only. SAR is 8 throughout: vmul.u16 shifts its products down by it
+#define BC(q) "esp.vldbc.16.ip " q ", %[k], 2\n"
+#define INK \
+    "esp.zero.q q3\n esp.vsub.s16 q2, q3, q0\n esp.vmax.s16 q2, q2, q0\n esp.vsub.s16 q2, q2, q1\n" /* x */ \
+    "esp.vsub.s16 q4, q3, q2\n" BC("q5") "esp.vadd.s16 q5, q4, q5\n esp.vmax.s16 q5, q5, q3\n" BC("q6") "esp.vmin.s16 q5, q5, q6\n" \
+    "esp.vmax.s16 q4, q4, q3\n" BC("q6") "esp.vmul.u16 q4, q4, q6\n" BC("q6") "esp.vmin.s16 q4, q4, q6\n esp.vadd.s16 q5, q5, q4\n" \
+    "esp.vmax.s16 q2, q2, q3\n" BC("q6") "esp.vsub.s16 q4, q6, q2\n esp.vmax.s16 q4, q4, q3\n" BC("q6") "esp.vmul.u16 q4, q4, q6\n esp.vmul.u16 q6, q4, q4\n esp.vmul.u16 q4, q6, q4\n esp.vmax.s16 q5, q5, q4\n" \
+    BC("q6") "esp.vmul.u16 q5, q5, q6\n" BC("q6") "esp.andq q5, q5, q6\n" BC("q6") "esp.orq q5, q5, q6\n"
+#define MASK "esp.vld.128.ip q6, %[h], 0\n esp.vld.128.ip q7, %[t], 0\n esp.andq q7, q7, q6\n esp.andq q5, q5, q7\n"
+#define MERGE "esp.vld.128.ip q6, %[p], 0\n esp.vmax.u16 q5, q5, q6\n"
+#define SKIP "addi %[k], %[k], 2\n"
+#define HIDE BC("q4") "esp.vcmp.lt.s16 q4, q2, q4\n"
+#define COVER "esp.vld.128.ip q6, %[p], 0\n esp.notq q4, q4\n esp.andq q6, q6, q4\n esp.vmax.u16 q5, q5, q6\n"
+#define ONWARD "esp.vst.128.ip q5, %[p], 16\n" BC("q6") "esp.vadd.s16 q0, q0, q6\n" BC("q6") "esp.vadd.s16 q1, q1, q6\n addi %[k], %[k], -24\n"
+#define EDGE(x) __asm__ volatile(x : [p] "+cr"(p), [k] "+cr"(k), [h] "+cr"(h), [t] "+cr"(t) : : "memory")
+#define MIDDLE(x) __asm__ volatile(x : [p] "+cr"(p), [k] "+cr"(k) : : "memory")
+static FASTDATA const uint16_t ones[8] __attribute__((aligned(16))) = {65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535};
+INLINE void column_p(uint16_t* p, int nv, int32_t d, int32_t r, const ink_t* q, const uint16_t* head, const uint16_t* tail, bool over) {
+    const uint16_t* k = q->k; const uint16_t *h = head, *t = nv == 1 ? tail : ones;
+    { const int16_t* l = q->dl; int32_t dr[1] = {(d & 0xffff) | r << 16}; const int16_t* b = (const int16_t*)dr; __asm__ volatile("esp.vld.128.ip q0, %[l], 16\n esp.vld.128.ip q1, %[l], 16\n esp.vldbc.16.ip q2, %[b], 2\n esp.vldbc.16.ip q3, %[b], 2\n esp.vadd.s16 q0, q0, q2\n esp.vadd.s16 q1, q1, q3\n" : [l] "+cr"(l), [b] "+cr"(b) : : "memory"); }
+    if (over) {
+        EDGE(INK MASK HIDE "esp.andq q4, q4, q7\n" COVER ONWARD); if (nv == 1) return;
+        for (int i = nv - 2; i > 0; i--) MIDDLE(INK HIDE COVER ONWARD);
+        h = ones; t = tail; EDGE(INK MASK HIDE "esp.andq q4, q4, q7\n" COVER ONWARD);
+    } else {
+        EDGE(INK MASK MERGE SKIP ONWARD); if (nv == 1) return;
+        for (int i = nv - 2; i > 0; i--) MIDDLE(INK MERGE SKIP ONWARD);
+        h = ones; t = tail; EDGE(INK MASK MERGE SKIP ONWARD);
+    }
+}
+INLINE void pie_ready(void) { int sar = 8; __asm__ volatile("esp.movx.w.sar %[s]\n" : : [s] "cr"(sar)); }
+static bool pie = true;
+#define column(...) do { if (pie) column_p(__VA_ARGS__); else column_c(__VA_ARGS__); } while (0)
+#else
+#define USE_PIE 0
+#define pie_ready() (void)0
+#define column column_c
+#endif
 static HOT uint32_t disc(uint16_t* t, int X0, const seg_t* s, float cx, float cy, float r) {
     const float R = r + s->reach; int xa = (int)ceilf(cx - R), xb = (int)floorf(cx + R), ya = (int)ceilf(cy - R), yb = (int)floorf(cy + R);
     if (xa < X0) xa = X0; if (xb > X0 + STRIP - 1) xb = X0 + STRIP - 1; if (ya < 0) ya = 0; if (yb > H - 1) yb = H - 1; if (xa > xb || ya > yb) return 0;
-    const uint8_t* prof = profile[s->style]; const uint32_t br = (uint32_t)s->bright + 1, c = s->c;
+    ink_t q; ink_set(&q, s, 0, 0); const int32_t ri = (int32_t)(r * 256); const float R2 = R * R;
     for (int x = xa; x <= xb; x++) { uint16_t* p = t + (x - X0) * H + ya; const float dx2 = ((float)x - cx) * ((float)x - cx);
-        for (int y = ya; y <= yb; y++, p++) { const float dy = (float)y - cy; const float d = sqrtf(dx2 + dy * dy) - r; if (d >= s->reach) continue; int e = (int)((d + DEEP) * FINE); if (e < 0) e = 0; const uint32_t v = ((prof[e] * br) & 0xff00) | c; if (v > *p || ((s->flags & OVER) && d < 0)) *p = (uint16_t)v; } }
+        for (int y = ya; y <= yb; y++, p++) { const float dy = (float)y - cy, d2 = dx2 + dy * dy; if (d2 >= R2) continue; int32_t e; const uint32_t v = ink((int32_t)(sqrtf(d2) * 256), ri, &q, &e); if (v > *p || ((s->flags & OVER) && !e)) *p = (uint16_t)v; } }
     return cells_of(ya, yb);
 }
+// where column X enters and leaves the half plane beyond the end (nx, ny) at height y0
+typedef struct { float slope, at; int side; float nx, c; } cut_t;
+INLINE cut_t cut_of(float nx, float ny, float x, float y, float sign) {     // the points p with sign * ((p - (x, y)) . n) > -0.55
+    cut_t c; nx *= sign; ny *= sign; const float l = nx * nx + ny * ny, room = .55f * sqrtf(l), e = .004f; c.nx = nx; c.c = -room - 1e-5f; c.slope = c.at = 0;
+    if (ny * ny > e * e * l) { const float k = 1 / ny; c.slope = -nx * k; c.at = y + (-room + nx * x) * k; c.side = ny > 0 ? 1 : -1; } else { c.side = 0; c.c = nx * x - room - 1e-5f; } return c;
+}
 static HOT uint32_t body(uint16_t* t, int X0, const seg_t* s, uint32_t* pixels) {
-    const float ux = s->ux, uy = s->uy, rm = maxf(s->r, s->r + s->dr * s->len), R = rm + s->reach - .2f, ta = -s->e0, tb = s->len + s->e1; uint32_t mask = 0;
-    const float xs = s->x + ux * ta, xe = s->x + ux * tb, wx = fabsf(uy) * R;
-    int xa = (int)ceilf(minf(xs, xe) - wx), xb = (int)floorf(maxf(xs, xe) + wx); if (xa < X0) xa = X0; if (xb > X0 + STRIP - 1) xb = X0 + STRIP - 1; if (xa > xb) return 0;
-    const bool steep = fabsf(ux) < .004f, flat = fabsf(uy) < .004f; const float iux = steep ? 0 : 1 / ux, iuy = flat ? 0 : 1 / uy;
-    const uint8_t* prof = profile[s->style]; const uint32_t br = (uint32_t)s->bright + 1, c = s->c; const int32_t dd = (int32_t)(ux * 65536), rr = (int32_t)(s->dr * uy * 65536); const bool over = s->flags & OVER;
+    const float ux = s->ux, uy = s->uy, rb = s->r + s->dr * s->len, R = (s->r > rb ? s->r : rb) + s->reach, far = R * s->wide + 1; uint32_t mask = 0;
+    const float xe = s->x + ux * s->len; const float left = (s->x < xe ? s->x : xe) - far, right = (s->x > xe ? s->x : xe) + far;
+    int xa = X0, xb = X0 + STRIP - 1; if (left > (float)xa) xa = (int)(left + .9999f); if (right < (float)xb) xb = right < 0 ? -1 : (int)right; if (xa > xb) return 0;
+    const bool steep = ux < .004f && ux > -.004f; const float iux = steep ? 0 : 1 / ux, half = R * (iux < 0 ? -iux : iux), slope = uy * iux;
+    const cut_t c0 = cut_of(s->n0x, s->n0y, 0, 0, 1), c1 = cut_of(s->n1x, s->n1y, ux * s->len, uy * s->len, -1);
+    ink_t q; ink_set(&q, s, (int32_t)(ux * 65536), (int32_t)(s->dr * uy * 65536)); const bool over = s->flags & OVER;
     for (int x = xa; x <= xb; x++) {
-        const float X = (float)x - s->x; float lo = -1e9f, hi = 1e9f;
-        if (steep) { if (fabsf(X * uy) > R) continue; } else { const float m = X * uy * iux, h = R * fabsf(iux); lo = m - h; hi = m + h; }
-        if (flat) { const float u = X * ux; if (u < ta || u > tb) continue; } else { float a = (ta - X * ux) * iuy, b = (tb - X * ux) * iuy; if (a > b) { const float q = a; a = b; b = q; } if (a > lo) lo = a; if (b < hi) hi = b; }
+        const float X = (float)x - s->x; float lo = -1e6f, hi = 1e6f;
+        if (steep) { const float w = X * uy; if (w > R || w < -R) continue; } else { const float m = X * slope; lo = m - half; hi = m + half; }
+        #define CUT(q) if (q.side > 0) { const float m = q.at + X * q.slope; if (m > lo) lo = m; } else if (q.side < 0) { const float m = q.at + X * q.slope; if (m < hi) hi = m; } else if (X * q.nx < q.c) continue
+        CUT(c0); CUT(c1);
         lo += s->y; hi += s->y; if (lo < 0) lo = 0; if (hi > H - 1) hi = H - 1; if (hi < lo) continue;
-        const int ya = (int)ceilf(lo), n = (int)hi - ya + 1; if (n <= 0) continue;
-        const float Y = (float)ya - s->y, u = X * ux + Y * uy, d = Y * ux - X * uy, r = s->r + s->dr * u + DEEP * -1.0f;
-        mask |= cells_of(ya, ya + n - 1); *pixels += (uint32_t)n; uint16_t* p = t + (x - X0) * H + ya;
-        // r here is the radius less the depth of the profile, so that e counts from the profile's start
-        if (over) run_over(p, n, (int32_t)(d * 65536), dd, (int32_t)(r * 65536), rr, prof, br, c); else run(p, n, (int32_t)(d * 65536), dd, (int32_t)(r * 65536), rr, prof, br, c);
+        const int ya = (int)(lo + .9999f), yb = (int)hi; if (yb < ya) continue;
+        const int y0 = ya & ~7, nv = (yb >> 3) - (ya >> 3) + 1; const float Y = (float)y0 - s->y;
+        mask |= cells_of(ya, yb); *pixels += (uint32_t)(yb - ya + 1);
+        column(t + (x - X0) * H + y0, nv, (int32_t)((Y * ux - X * uy) * 256), (int32_t)((s->r + s->dr * (X * ux + Y * uy)) * 256), &q, heads[ya & 7], tails[yb & 7], over);
     }
     return mask;
 }
@@ -136,13 +210,13 @@ static uint32_t text(uint16_t* t, int X0, int k) {
 }
 // A cell of 32 x 32 to the panel: x of the picture is the panel's row, y runs against the panel's x
 static HOT void colours(const uint16_t* t, int X0, int cell) {
-    static const FASTDATA uint16_t dither[4] = {0x000, 0x200, 0x300, 0x100}; const int y0 = cell * CELL; const uint16_t* restrict L = lut;
+    static const FASTDATA uint32_t dither[2] = {0x02000000, 0x01000300}; const int y0 = cell * CELL; const uint16_t* restrict L = lut; const uint32_t g = (uint32_t)ground << 16 | ground;
     for (int x = 0; x < STRIP; x++) {
-        const uint16_t* p = t + x * H + y0; uint32_t* q = (uint32_t*)(out + (X0 + x) * H + (H - 1 - y0 - 1));
-        const uint32_t d0 = dither[(x & 1) * 2], d1 = dither[(x & 1) * 2 + 1];
-        for (int i = 0; i < CELL / 2; i++, p += 2) {
-            uint32_t a = p[0] + d0, b = p[1] + d1; a -= (a >> 16) << 10; b -= (b >> 16) << 10;
-            *q-- = (uint32_t)L[(a >> 2 & 0x3f00) | (a & 255)] << 16 | L[(b >> 2 & 0x3f00) | (b & 255)];
+        const uint32_t* p = (const uint32_t*)(t + x * H + y0); uint32_t* q = (uint32_t*)(out + (X0 + x) * H + (H - 1 - y0 - 1)); const uint32_t d = dither[x & 1];
+        for (int i = 0; i < CELL / 4; i++, p += 2, q -= 2) {
+            const uint32_t a = p[0], b = p[1]; if (!(a | b)) { q[0] = g; q[-1] = g; continue; }     // nothing here: the usual case
+            #define TWO(v, to) do { const uint32_t m = (v), lo = (m & 0xffff) + (d & 0xffff), hi = (m >> 16) + (d >> 16), l2 = lo > 0xffff ? m & 0xffff : lo, h2 = hi > 0xffff ? m >> 16 : hi; *(to) = (uint32_t)L[(l2 >> 2 & 0x3f00) | (l2 & 255)] << 16 | L[(h2 >> 2 & 0x3f00) | (h2 & 255)]; } while (0)
+            TWO(a, q); TWO(b, q - 1);
         }
     }
 }
@@ -150,33 +224,46 @@ static void blank(int X0, int cell) {
     const uint32_t g = (uint32_t)ground << 16 | ground; for (int x = 0; x < STRIP; x++) { uint32_t* q = (uint32_t*)(out + (X0 + x) * H + (H - (cell + 1) * CELL)); for (int i = 0; i < CELL / 2; i++) q[i] = g; }
 }
 static HOT void work(int who) {
-    uint16_t* t = tile[who]; uint32_t pixels = 0, cells = 0;
+    uint16_t* t = tile[who]; uint32_t pixels = 0, cells = 0; int64_t t_ink = 0, t_post = 0, t_colour = 0, a = plat_us(), b; pie_ready();
     for (;;) {
         const int k = __atomic_fetch_add(&next_strip, 1, __ATOMIC_RELAXED); if (k >= STRIPS) break;
         const int X0 = k * STRIP; uint32_t mask = 0;
-        for (uint32_t i = starts[k]; i < starts[k + 1]; i++) {
-            const seg_t* s = &seg[refs[i]];
-            if (s->e0 >= 0) mask |= body(t, X0, s, &pixels);
+        for (int h = 0; h < 2; h++) for (uint32_t i = starts[h][k]; i < starts[h][k + 1]; i++) {
+            const seg_t* s = &segs[h][refss[h][i]];
+            if (s->wide > 0) mask |= body(t, X0, s, &pixels);
             if (s->flags & 128) mask |= disc(t, X0, s, s->x, s->y, s->r);
             if (s->flags & 64) mask |= disc(t, X0, s, s->x + s->ux * s->len, s->y + s->uy * s->len, s->r + s->dr * s->len);
         }
+        b = plat_us(); t_ink += b - a; a = b;
         if (post) { post(t, X0); mask |= cells_of(post0, post1 - 1); }
+        if (plated) for (int x = 0; x < STRIP; x++) if (X0 + x >= plate.x0 && X0 + x < plate.x1) for (int y = plate.y0; y < plate.y1; y++) { uint16_t* p = t + x * H + y; *p = (uint16_t)(((*p >> 8) * plate.k >> 8) << 8 | (*p & 255)); }
         for (int i = 0; i < ntext; i++) mask |= text(t, X0, i);
+        b = plat_us(); t_post += b - a; a = b;
         const uint32_t old = before->known && !ground_new ? before->cells[k] : 0x7fff;
         for (int c = 0; c < CELLS; c++) {
             if (mask >> c & 1) { colours(t, X0, c); for (int x = 0; x < STRIP; x++) memset(t + x * H + c * CELL, 0, CELL * 2); cells++; }
             else if (old >> c & 1) { blank(X0, c); cells++; }
         }
-        before->cells[k] = (uint16_t)mask;
+        before->cells[k] = (uint16_t)mask; b = plat_us(); t_colour += b - a; a = b;
     }
-    count_pixels[who] = pixels; count_cells[who] = cells;
+    line_stats.ink[who] = (uint32_t)t_ink; line_stats.post[who] = (uint32_t)t_post; line_stats.colour[who] = (uint32_t)t_colour; count_pixels[who] = pixels; count_cells[who] = cells;
 }
 void line_draw(uint16_t* panel, drawn_t* had) {
-    const int64_t a = plat_us(); uint32_t c[STRIPS + 1] = {0};
-    for (int i = 0; i < nref; i++) c[ref_strip[i] + 1]++;
-    for (int i = 0; i < STRIPS; i++) c[i + 1] += c[i];
-    memcpy(starts, c, sizeof starts); for (int i = 0; i < nref; i++) refs[c[ref_strip[i]]++] = ref_seg[i];
+    const int64_t a = plat_us(); plat_both(bin_half);
     const int64_t b = plat_us(); out = panel; before = had; ground = lut[0]; ground_new = had->ground != ground; next_strip = 0;
     plat_both(work); had->known = true; had->ground = ground;
-    line_stats.us_bin = (uint32_t)(b - a); line_stats.us_draw = (uint32_t)(plat_us() - b); line_stats.segments = (uint32_t)nseg; line_stats.pixels = count_pixels[0] + count_pixels[1]; line_stats.cells = count_cells[0] + count_cells[1];
+    line_stats.us_bin = (uint32_t)(b - a); line_stats.us_draw = (uint32_t)(plat_us() - b); line_stats.segments = (uint32_t)(nsegs[0] + nsegs[1]); line_stats.pixels = count_pixels[0] + count_pixels[1]; line_stats.cells = count_cells[0] + count_cells[1];
+}
+int line_test(void) {
+#if USE_PIE
+    static uint16_t a[64] __attribute__((aligned(16))), b[64] __attribute__((aligned(16))); int bad = 0; seg_t s = {0}; pie_ready(); line_begin(); line_glow(.9f, .5f, 14); line_glow(1, .3f, 7);
+    for (uint32_t n = 0; n < 4000; n++) {
+        const uint32_t h = hash(n); s.bright = (uint8_t)(h >> 8); s.c = (uint8_t)h; s.style = (uint8_t)(h >> 16 & 1); const float th = hashf(n + 5000) * PI2, dr = (hashf(n + 9000) - .5f) * .4f; ink_t q; ink_set(&q, &s, (int32_t)(cosf(th) * 65536), (int32_t)(dr * 65536));
+        for (int i = 0; i < 64; i++) a[i] = b[i] = (uint16_t)(hash(n * 64 + (uint32_t)i) & hash((uint32_t)i + n * 3)); const int nv = 1 + (int)(h >> 20 & 7); const int32_t d = (int32_t)((hashf(n + 20000) - .5f) * 100 * 256), r = (int32_t)(hashf(n + 30000) * 23 * 256);
+        column_c(a, nv, d, r, &q, heads[h >> 24 & 7], tails[h >> 27 & 7], n & 1); column_p(b, nv, d, r, &q, heads[h >> 24 & 7], tails[h >> 27 & 7], n & 1); for (int i = 0; i < 64; i++) { if (a[i] != b[i] && bad < 6) printf("DIFF n %u px %d nv %d over %u: C %04x P %04x d %d r %d dd %d rr %d bright %d c %d style %d\n", (unsigned)n, i, nv, (unsigned)n & 1, a[i], b[i], (int)d, (int)r, (int16_t)q.k[10], (int16_t)q.k[11], s.bright, s.c, s.style); bad += a[i] != b[i]; }
+    }
+    line_begin(); pie = !bad; return bad;
+#else
+    return 0;
+#endif
 }

@@ -3,7 +3,7 @@
 file(GLOB DEMO "../src/*.c")
 idf_component_register(
 	SRCS "main.c" "panel.c" ${DEMO}
-	PRIV_REQUIRES esp_app_format esp_driver_i2s esp_lcd esp_mm esp_timer nvs_flash badge-bsp tpk_crashlog
+	PRIV_REQUIRES esp_app_format esp_driver_i2s esp_lcd esp_mm esp_timer nvs_flash fatfs wear_levelling badge-bsp tpk_crashlog
 	INCLUDE_DIRS "."
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-misleading-indentation -Wno-parentheses)

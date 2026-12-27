@@ -9,6 +9,9 @@
 // TEST=1 (make build TEST=1) is for runs with nobody there, and at night: the amplifier stays off and the codec gets
 // zeros, the numbers go to the console, and /int/unbroken/run.txt may hold "FROMBAR TOBAR BAR,BAR,..." with the
 // moments to keep the panel's own picture of (/int/unbroken/shot-*.rle, tools/rle2png.py).
+#ifndef TEST
+#define TEST 0
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,8 +35,8 @@
 #include "nvs_flash.h"
 #include "panel.h"
 #include "tpk_crashlog.h"
-#ifndef TEST
-#define TEST 0
+#if TEST
+#include "esp_vfs_fat.h"
 #endif
 static const char TAG[] = "unbroken";
 INLINE int64_t now_us(void) { return esp_timer_get_time(); }
@@ -126,7 +129,15 @@ static void film_task(void* arg) {
     for (int i = 0; i < 3; i++) memset(panel_buffer(i), 0, W * H * 2);
     panel_show(panel_free(), 0);
 #if TEST
-    { mkdir("/int/unbroken", 0777); FILE* f = fopen("/int/unbroken/run.txt", "r"); char list[128] = ""; if (f) { if (fscanf(f, "%f %f %127s", &from, &to, list) >= 2) to *= BAR; else to = 1e9f; from *= BAR; fclose(f); for (char* c = list; *c && nstops < 16;) { char* e; stops[nstops] = strtof(c, &e); if (e == c) break; if ((kept[nstops] = plat_big(W * H * 2))) nstops++; c = *e == ',' ? e + 1 : e; } }
+    { wl_handle_t wl; const esp_vfs_fat_mount_config_t m = {.max_files = 3}; if (esp_vfs_fat_spiflash_mount_rw_wl("/int", "locfd", &m, &wl) != ESP_OK) ESP_LOGE(TAG, "No /int");
+      ESP_LOGI(TAG, "RESULT vectors against C: %d of 256000 pixels differ", line_test());
+      FILE* f = fopen("/int/unbroken/run.txt", "r"); char list[128] = "", first[8] = ""; if (f && fscanf(f, "%7s", first) == 1 && !strcmp(first, "bench")) {
+          float b; while (song_make()) tpk_crashlog_progress(); ESP_LOGI(TAG, "RESULT the song alone: %u ms", (unsigned)((now_us() - a) / 1000));
+          while (fscanf(f, "%f", &b) == 1) { uint32_t v[10] = {0}; for (int i = 0; i < 14; i++) { const int k = panel_free(); const int64_t x = now_us(); film_frame(b * BAR + (float)i * .0333f, panel_buffer(k), &had[k], NULL); const int64_t y = now_us(); panel_show(k, 0); const int64_t z = now_us(); if (i < 4) continue;
+                  v[0] += (uint32_t)(y - x); v[1] += film_us_points; v[2] += line_stats.us_bin; v[3] += line_stats.us_draw; v[4] += line_stats.ink[0]; v[5] += line_stats.ink[1]; v[6] += line_stats.post[0]; v[7] += line_stats.colour[0]; v[8] += line_stats.colour[1]; v[9] += (uint32_t)(z - y); tpk_crashlog_progress(); }
+              ESP_LOGI(TAG, "BENCH bar %5.1f %-7s %6.2f ms: points %5.2f bin %5.2f draw %6.2f (ink %6.2f %6.2f post %5.2f colour %5.2f %5.2f) flip %5.2f | %5u segs %7u px %4u cells", b, film_names[film_scene(b * BAR)], v[0] / 1e4f, v[1] / 1e4f, v[2] / 1e4f, v[3] / 1e4f, v[4] / 1e4f, v[5] / 1e4f, v[6] / 1e4f, v[7] / 1e4f, v[8] / 1e4f, v[9] / 1e4f, (unsigned)line_stats.segments, (unsigned)line_stats.pixels, (unsigned)line_stats.cells); }
+          leave(); }
+      if (f) { rewind(f); if (fscanf(f, "%f %f %127s", &from, &to, list) >= 2) to *= BAR; else to = 1e9f; from *= BAR; fclose(f); for (char* c = list; *c && nstops < 16;) { char* e; stops[nstops] = strtof(c, &e); if (e == c) break; if ((kept[nstops] = plat_big(W * H * 2))) nstops++; c = *e == ',' ? e + 1 : e; } }
       ESP_LOGI(TAG, "AUTORUN from %.1f s to %.1f s, %d pictures kept", from, minf(to, T_END), nstops); }
 #endif
     if (xTaskCreatePinnedToCore(maker_task, "maker", 6144, NULL, 2, NULL, 1) != pdPASS) leave();
