@@ -19,3 +19,4 @@ INLINE pt at(float x, float y, float r, float b, float c) { return (pt){x, y, r,
 // a smooth way through n places, `each` points for a piece; returns the points written
 int spline(const float (*v)[2], int n, int each, pt* out);
 extern float scene_reach;       // a scene can ask for a narrower glow than its plan says; 0 when it does not
+void walk_wet(float t, float x[2], float* push);      // where wheels or feet touch the water in scene_walk(), and how hard

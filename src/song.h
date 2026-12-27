@@ -13,8 +13,8 @@ enum { B_DOT = 0, B_WAVE = 4, B_TITLE = 8, B_WALK = 12, B_BIKE = 18, B_RECORD = 
 // the curve that fills the picture gets finer at these bars, and the arpeggio twice as fast
 static const float fill_bar[6] = {56, 57, 58, 60, 62, 64};
 
-enum { LEAD_DIV = 2, GROOVE_DIV = 50 };     // the line's own voice at 11025 Hz, and all of the music under 150 Hz at 441 Hz
-typedef struct { int16_t* stereo; int8_t* lead; int8_t* groove; volatile int made; int frames; } song_t;
+enum { LEAD_DIV = 2, GROOVE_DIV = 50 };     // the line's own voice and the place in its period at 11025 Hz, and all of the music under 150 Hz at 441 Hz
+typedef struct { int16_t* stereo; int8_t* lead; int8_t* groove; uint8_t* phase; volatile int made; int frames; } song_t;
 extern song_t song;
 bool  song_init(void);
 bool  song_make(void);                      // 1/86 s more of it. False: it is whole

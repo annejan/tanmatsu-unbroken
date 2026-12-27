@@ -60,9 +60,9 @@ INLINE void add_seg(int who, const pt* a, const pt* b, const float n[4], float w
     nrefs[who] = k; nsegs[who]++;
 }
 static struct { const pt* p; int n, flags; } todo;
-// The corner between directions a and b: the normal of the line that halves it. False: too sharp for that
+// The corner between directions a and b: the normal of the line that halves it. False: too sharp for that, or two points in one place
 INLINE bool corner(float ax, float ay, float bx, float by, float* nx, float* ny, float* wide) {
-    const float la = ax * ax + ay * ay, lb = bx * bx + by * by; if (la < 1e-6f || lb < 1e-6f) return true;
+    const float la = ax * ax + ay * ay, lb = bx * bx + by * by; if (la < 1e-6f || lb < 1e-6f) return false;
     const float ka = 1 / sqrtf(la), kb = 1 / sqrtf(lb), x = ax * ka + bx * kb, y = ay * ka + by * kb, l = x * x + y * y; if (l < 1.0f) return false;     // more than 120 degrees
     const float k = 1 / sqrtf(l); *nx = x * k; *ny = y * k; if (2 * k > *wide) *wide = 2 * k; return true;
 }
@@ -230,7 +230,7 @@ static HOT uint32_t body(uint16_t* t, int X0, const seg_t* s, uint32_t* pixels) 
         int32_t a = l0 > l1 ? l0 : l1, b = h0 < h1 ? h0 : h1; if (l2 > a) a = l2; if (h2 < b) b = h2; if (a < 0) a = 0; if (b > (H - 1) * 1024) b = (H - 1) * 1024; if (b < 0) continue;
         const int ya = (a + 1023) >> 10, yb = b >> 10; if (yb < ya) continue;
         const int y0 = ya & ~7, nv = (yb >> 3) - (ya >> 3) + 1; if (ya < top) top = ya; if (yb > bottom) bottom = yb; count += (uint32_t)(yb - ya + 1);
-        any_column(p + y0, nv, (int32_t)(d + (uint32_t)(y0 * dd)) >> 8, (int32_t)(r + (uint32_t)(y0 * rr)) >> 8, &q, heads[ya & 7], tails[yb & 7], over);
+        any_column(p + y0, nv, (int32_t)(d + (uint32_t)y0 * (uint32_t)dd) >> 8, (int32_t)(r + (uint32_t)y0 * (uint32_t)rr) >> 8, &q, heads[ya & 7], tails[yb & 7], over);
     }
     *pixels += count; return bottom < 0 ? 0 : cells_of(top, bottom);
 }

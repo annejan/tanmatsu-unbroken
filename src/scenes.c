@@ -22,7 +22,7 @@ int scene_wave(float t, pt* p) {
     const float head = bar < 2 ? 100 : mixf(100, 860, smooth(2, 3.8f, bar)), tail = mixf(100, -40, smooth(3.2f, 4.4f, bar));
     if (bar < 2) { const float on = bar < .5f ? smooth(.05f, .4f, bar) * .35f : .45f + .55f * kick; p[0] = at(100, 240, 4 + 5 * (bar < .5f ? 0 : kick), on, 20); return 1; }
     const float amp = 150 * smooth(3.6f, 5.5f, bar) * (1 + .3f * smooth(5.5f, 8, bar)); const int size = song.frames / LEAD_DIV; float from = t * RATE / LEAD_DIV - 230;
-    for (int i = 0; i < 90; i++) { const float a = heard(song.lead, size, from), b = heard(song.lead, size, from + 1); if (a <= 0 && b > 0) { from += -a / (b - a); break; } from += 1; }      // it starts where the wave goes up, so it stands still
+    int at_ = (int)maxf(from, 0); for (int i = 0; i < 400 && at_ + 1 < size; i++, at_++) { const int a = song.phase[at_], b = song.phase[at_ + 1]; if (b < a) { from = (float)at_ + (float)(256 - a) / (float)(256 - a + b); break; } }      // it starts where the oscillator does, so the wave stands still
     for (int i = 0; i < N; i++) {
         const float f = (float)i / (N - 1), x = mixf(tail, head, f), e = smooth(-20, 150, x) * (1 - smooth(650, 820, x));
         p[i] = at(x, 240 - amp * e * heard(song.lead, size, from + x * .30f), 3.2f, .8f, fract(.05f + f * .9f) * 250);
@@ -97,7 +97,8 @@ static void walker(float x, float t, float air) {
     put(LEG(1 - s)); put(FOOT(1 - s)); put(x + L[1 - s][2] + 8, hy + L[1 - s][3] + 2); put(FOOT(1 - s)); put(LEG(1 - s)); put(x, hy); put(LEG(s)); put(FOOT(s)); put(x + L[s][2] + 8, maxf(hy + L[s][3], 0)); put(x + L[s][2] + 8, 0);
 }
 enum { WHEEL_R = 34, WHEEL_X = 52 };
-static float wheel_turn(float t) { return walked(t) / WHEEL_R; }
+static float home = -1;                         // the way home, in the last scene: how far it has rolled
+static float wheel_turn(float t) { return (home >= 0 ? home : walked(t)) / WHEEL_R; }
 static int wheel_from, wheel_to;
 static void wheel(float x, float t, bool front) {   // from the ground, once round, the hub, two spokes over and back, the hub
     if (front) { put(x, WHEEL_R); }
@@ -130,7 +131,7 @@ int scene_walk(float t, pt* p) {
         const float rise = smooth(right + 20, right - 210 / maxf(Sc, .5f), x);      // it grows out of the ground as it comes
         if (x < g) g = x; ground_to(&g, x); const int from = N;
         switch (things[i].what) { case 1: hill(x, w, things[i].a); break; case 2: house(x); break; case 3: tree(x, things[i].a, t); break; case 4: mill(x, t); break; case 5: cat(x, t); break; case 6: church(x); break; default: bridge(x); }
-        for (int j = from; j < N; j++) { p[j].y = Oy - (Oy - p[j].y) * rise; p[j].b = .62f; p[j].c = 6 + fract((float)i * .37f) * 34; p[j].r = 2.5f; }
+        for (int j = from; j < N; j++) { p[j].y = Oy - (Oy - p[j].y) * rise; { const float d = (p[j].x - Ox) / Sc - me; p[j].b = .34f + .22f * smooth(50, 170, d < 0 ? -d : d); } p[j].c = 6 + fract((float)i * .37f) * 34; p[j].r = 2.1f; }
         g = x + w; put(g, 0);
     }
     { const int m0 = N; if (!done) ME(); }
@@ -138,6 +139,10 @@ int scene_walk(float t, pt* p) {
     if (z > 0) for (int i = 0; i < N; i++) { const bool rim = i >= wheel_from && i < wheel_to; if (!rim) p[i].b *= fade; else { p[i].r = mixf(p[i].r, 5, z); } }
     for (int i = 0; i < N; i++) p[i].r *= mixf(1, 1.6f, z * (1 - z) * 2);
     return N;
+}
+
+void walk_wet(float t, float x[2], float* push) {
+    const float me = walked(t), ride = smooth(B_BIKE - .35f, B_BIKE + .1f, t / BAR), step = fract(t / BEAT + .5f); x[0] = Ox + (me - WHEEL_X * ride) * Sc; x[1] = Ox + (me + WHEEL_X * ride) * Sc; *push = mixf(hop(t) > 0 ? 0 : 3.2f * fexpn(step * 3), 3.6f, ride);
 }
 
 // ---- 3: the record. The groove is the music itself: what the needle hears is what is cut under it ----
@@ -195,10 +200,9 @@ int scene_spring(float t, pt* p) {
 
 // ---- 5: the jumper ----
 enum { COLS = 22, ROWS = 14 };
-static const char* const motif[ROWS] = {        // from the top row down
-    "......................", ".r..r..r..r..r..r..r..", "..rr.rr..rr.rr..rr.rr.", "......................",
-    ".......wwwwwww........", ".......wwwwwwww.......", ".......wgwgwgww.......", ".......wgwgwgww.......",
-    ".......wwwwwwww.......", ".......wwwyywww.......", ".......wwyyyyww.......", ".......wwwyywww.......", ".......wwwwwwww.......", "......................" };
+static const char* const motif[ROWS] = {        // from the top row down: the cat from the street, on a yellow line
+    "......................", ".......w.....w........", ".......ww...ww........", ".......wwwwwww........", ".......wgwwwgw........", ".......wwwywww........", "........wwwww......ww.",
+    "........wwwww.......w.", ".......wwwwwww......w.", "......wwwwwwwww....ww.", "......wwwwwwwww...ww..", "......wwwwwwwwwwwwww..", "......ww.www.wwwww....", "yyyyyyyyyyyyyyyyyyyyyy" };
 static struct { float t, rows, pull, wx, wy, Z; int each, total; pt* p; } K;
 static HOT void knit_half(int who) {
     const float t = K.t, rows = K.rows, pull = K.pull, wx = K.wx, wy = K.wy, Z = K.Z, sx = 34, sy = 29, one = 1.0f / (float)K.each; const int a_ = who ? K.total / 2 : 0, b_ = who ? K.total : K.total / 2;
@@ -212,16 +216,16 @@ static HOT void knit_half(int who) {
     }
 }
 int scene_knit(float t, pt* p) {
-    const float bar = t / BAR, b = bar - B_KNIT, made = clampf(1.4f + (b < 2 ? b * .8f : 1.6f + (b - 2) * 2.9f), 0, ROWS), pull = maxf(0, bar - B_PULL), left = ROWS - ROWS * powf(clampf(pull / 3.7f, 0, 1), 1.7f);
-    const float rows = minf(made, left), Z = mixf(3.0f, .95f, smooth(1.6f, 4.6f, b)); const float sx = 34, sy = 29;
+    const float bar = t / BAR, b = bar - B_KNIT, made = clampf(1.4f + .8f * b + (b > 2 ? .38f * (b - 2) * (b - 2) : 0), 0, ROWS), pull = maxf(0, bar - B_PULL), left = ROWS - ROWS * powf(clampf(pull / 3.7f, 0, 1), 1.7f);
+    const float rows = minf(made, left), Z = mixf(3.0f, .90f, smooth(1.3f, 4.3f, b)); const float sx = 34, sy = 29;
     // the camera stays with the needle while it is near
     const float tip_x = (fmodf(rows, 2) < 1 ? fract(rows) : 1 - fract(rows)) * COLS * sx, near = clampf((Z - 1) / 1.6f, 0, 1); const float wx = mixf(COLS * sx / 2, clampf(tip_x, 130, COLS * sx - 130), near), wy = mixf(ROWS * sy / 2 - 4, rows * sy - 8, near);
     const int each = Z > 1.8f ? 24 : Z > 1.25f ? 16 : 9; int n = (int)(rows * COLS * (float)each); if (n > MAXP - 60) n = MAXP - 60;
     K = (typeof(K)){t, rows, pull, wx, wy, Z, each, n, p}; plat_both(knit_half);
     // the thread that goes on from the last stitch: to the ball, or to the one who pulls
-    if (!n) { p[n] = at(400 - wx * Z, 240 + (wy - 6) * Z, 6.4f, .86f, 10); p[n].z = -1; n++; }
+    if (!n) { p[n] = at(400 - wx * Z, 240 + (wy - 6) * Z, 6.4f, .86f, 202); p[n].z = -1; n++; }
     const pt e = p[n - 1]; const float q = smooth(0, .4f, pull); const float ex = mixf(e.x < 400 ? -60 : 860, 860, q), ey = mixf(e.y - 120, 60, q);
-    for (int i = 1; i <= 40; i++) { const float f = (float)i / 40, crimp = q * 9 * fsin(f * 60 - t * 24) * (1 - f * .5f) + (1 - q) * 14 * fsin(f * 5 + t * 2); p[n] = at(mixf(e.x, ex, f), mixf(e.y, ey, f) + crimp + 40 * fsin(f * 3.14f) * (1 - q), e.r, .86f + .14f * fsin((float)i * 2.4f), 10); p[n].z = -3; n++; }
+    for (int i = 1; i <= 40; i++) { const float f = (float)i / 40, crimp = q * 9 * fsin(f * 60 - t * 24) * (1 - f * .5f) + (1 - q) * 14 * fsin(f * 5 + t * 2); p[n] = at(mixf(e.x, ex, f), mixf(e.y, ey, f) + crimp + 40 * fsin(f * 3.14f) * (1 - q), e.r, .86f + .14f * fsin((float)i * 2.4f), e.c); p[n].z = -3; n++; }
     return n;
 }
 
@@ -233,24 +237,28 @@ static void hilbert(int k, uint32_t i, float* x, float* y) {   // the i-th cell 
     *x = ((float)col + u) * 160; *y = 480 - ((float)row + v) * 160;
 }
 static float *hx[5], *hy[5]; enum { FINEST = 4 };
-static struct { float t, in, r, kick, one, phase; int k, n; pt* p; } F_; static uint16_t* bends; static int nbends;     // the corners of the finest curve
+static struct { float t, in, r, kick, one, phase; int k, n, sub; pt* p; } F_; static uint16_t* bends; static int nbends;     // the corners of the finest curve
+INLINE void fold(int i, float* px, float* py) {
+    const int k = F_.k, n = F_.n; const float in = F_.in; float x = hx[k][i], y = hy[k][i];
+    if (in < 1) { const int j = i >> 2, j1 = j + 1 < n / 4 ? j + 1 : j; const float q = ((float)(i & 3) - 1.5f) * .25f; float ox = hx[k - 1][j], oy = hy[k - 1][j]; if (q > 0) { ox += (hx[k - 1][j1] - ox) * q; oy += (hy[k - 1][j1] - oy) * q; } else if (j) { ox += (hx[k - 1][j - 1] - ox) * -q; oy += (hy[k - 1][j - 1] - oy) * -q; } x = mixf(ox, x, in); y = mixf(oy, y, in); }
+    *px = x; *py = y;
+}
 static HOT void fill_half(int who) {
-    const float t = F_.t, in = F_.in, one = F_.one; const int k = F_.k, n = F_.n; const bool few = k == FINEST && in >= 1; const int m = few ? nbends : n, a_ = who ? m / 2 : 0, b_ = who ? m : m / 2;
+    const float t = F_.t, one = F_.one; const int k = F_.k, n = F_.n, sub = F_.sub; const bool few = k == FINEST && F_.in >= 1; const int m = few ? nbends : (n - 1) * sub + 1, a_ = who ? m / 2 : 0, b_ = who ? m : m / 2;
     for (int e = a_; e < b_; e++) {
-        const int i = few ? bends[e] : e; float x = hx[k][i], y = hy[k][i];
-        if (in < 1) { const int j = i >> 2, j1 = j + 1 < n / 4 ? j + 1 : j; const float q = ((float)(i & 3) - 1.5f) * .25f; float ox = hx[k - 1][j], oy = hy[k - 1][j]; if (q > 0) { ox += (hx[k - 1][j1] - ox) * q; oy += (hy[k - 1][j1] - oy) * q; } else if (j) { ox += (hx[k - 1][j - 1] - ox) * -q; oy += (hy[k - 1][j - 1] - oy) * -q; } x = mixf(ox, x, in); y = mixf(oy, y, in); }
-        const float dx = x - 400, dy = y - 240, d = sqrtf(dx * dx + dy * dy), ripple = .5f + .5f * fsin(d * .021f - F_.phase * 3.14159f), blob = .5f + .5f * fsin(x * .013f + t * 1.3f) * fsin(y * .017f - t * 1.1f); const float f = (float)i * one;
+        const int i = few ? bends[e] : e / sub; const float g = few ? 0 : (float)(e % sub) / (float)sub; float x, y; fold(i, &x, &y); if (g > 0) { float x1, y1; fold(i + 1, &x1, &y1); x = mixf(x, x1, g); y = mixf(y, y1, g); }
+        const float dx = x - 400, dy = y - 240, d = sqrtf(dx * dx + dy * dy), ripple = .5f + .5f * fsin(d * .021f - F_.phase * 3.14159f), blob = .5f + .5f * fsin(x * .013f + t * 1.3f) * fsin(y * .017f - t * 1.1f); const float f = ((float)i + g) * one;
         F_.p[e] = at(x, y, F_.r * (.55f + .75f * mixf(blob, ripple, .5f) + .18f * F_.kick), .50f + .46f * blob * ripple + .15f * F_.kick, fract(f * 1.5f - t * .16f + blob * .12f) * 252);
     }
 }
 int scene_fill(float t, pt* p) {
     const float bar = t / BAR; int k = 0; while (k < FINEST && bar >= fill_bar[k + 1]) k++; const float in = k ? smooth(0, .22f, bar - fill_bar[k]) : 1, cell = 160.0f / (float)(1 << k), was = k ? cell * 2 : cell; const int n = 15 << (2 * k);
-    const float r = mixf(minf(was * .20f, 15), minf(cell * .20f, 15), in) * (k == FINEST ? 1.12f : 1); scene_reach = minf(7, maxf(2.2f, mixf(was, cell, in) * .22f));
-    F_ = (typeof(F_)){t, in, r, song_kick(t), 1.0f / (float)n, t / BEAT, k, n, p}; plat_both(fill_half); return k == FINEST && in >= 1 ? nbends : n;
+    const float r = mixf(minf(was * .20f, 11), minf(cell * .20f, 11), in) * (k == FINEST ? 1.12f : 1), thick = mixf(.30f, 1, smooth(56.7f, 58.0f, bar)); const int sub = k < 3 ? 8 >> k : 1; scene_reach = mixf(12, (k == FINEST ? 1.8f : minf(7, mixf(was, cell, in) * .22f)), smooth(56.7f, 58.0f, bar));
+    F_ = (typeof(F_)){t, in, r * thick, song_kick(t), 1.0f / (float)n, t / BEAT, k, n, sub, p}; plat_both(fill_half); return k == FINEST && in >= 1 ? nbends : (n - 1) * sub + 1;
 }
 
 // ---- 7: the eye: one spiral line, thick where the picture is dark (after Claude Mellan, 1649) ----
-enum { EYE_N = 6400 }; static float *ea, *er; static uint8_t* fibre;
+enum { EYE_N = 5800 }; static float *ea, *er; static uint8_t* fibre;
 static struct { float open, gx, gy, pupil, shut; } eye;
 static float lid62[258], lid80[258];
 static uint8_t* skin_map; enum { SKIN_W = 408, SKIN_H = 246 };          // the open eye's surroundings, a place for each 2 x 2 pixels: they do not move
@@ -293,11 +301,20 @@ static HOT void eye_half(int who) {
 }
 int scene_eye(float t, pt* p) { eye_state(t); eye_out = p; eye_t = t; plat_both(eye_half); return EYE_N; }
 
-// ---- 8: the eye is shut, and its lid is a line. It goes back into the dot ----
+// ---- 8: the eye is shut, and its lid is a line. The rider goes home along it and winds it up, back to where the dot was ----
+static float hue_at(float x) { return fract(clampf(.05f + x * .001125f, 0, .95f)) * 250; }
 int scene_out(float t, pt* p) {
-    const float bar = t / BAR, straight = smooth(76.2f, 77.4f, bar), in = smooth(78.6f, 79.9f, bar), last = 1 - smooth(81.6f, 82.0f, bar); enum { N = 240 };
-    for (int i = 0; i < N; i++) { const float f = (float)i / (N - 1), u = 2 * f - 1, x = 400 + u * mixf(318, 460, straight) * (1 - in), y = mixf(252 - 14 * u + 58 * powf(maxf(1 - u * u, 0), .8f), 240, straight); p[i] = at(x, y, mixf(3.6f, 5 + 4 * song_kick(t), in), .85f * last, mixf(0, fract(.05f + f * .9f) * 250, straight)); }
-    if (in >= 1) { p[0] = at(400, 240, 4 + 4 * fexpn(fract(t / (2 * BEAT)) * 5), last * (.5f + .5f * fexpn(fract(t / (2 * BEAT)) * 4)), 20); return 1; }
+    const float bar = t / BAR, straight = smooth(76.2f, 77.0f, bar), last = 1 - smooth(81.7f, 82.0f, bar); enum { FLAT = 240 };
+    if (bar < 77) { for (int i = 0; i < FLAT; i++) { const float f = (float)i / (FLAT - 1), u = 2 * f - 1, x = 400 + u * mixf(318, 460, straight), y = mixf(252 - 14 * u + 58 * powf(maxf(1 - u * u, 0), .8f), 240, straight); p[i] = at(x, y, 3.6f, .85f, mixf(0, hue_at(x), straight)); } return FLAT; }
+    if (bar >= 80) { const float k = fexpn(fract(t / (2 * BEAT)) * 5); p[0] = at(100, 240, 4 + 5 * k, last * (.45f + .55f * k), 20); return 1; }       // as in the first bar
+    // drawn from right to left as a way from left to right, then mirrored
+    const float s = .86f, on = (bar - 77) * BAR, me = (-90 + 134 * on) / s, end = mixf(860, 700, smooth(77.4f, 79.5f, bar)) / s, cat_x = 470 / s; P = p; N = 0; Sc = s; Ox = 0; Oy = 240; home = 134 * on / s;
+    float g = maxf(-60 / s, me - 130 + 44 * smooth(77.2f, 78, bar)); if (g > me - WHEEL_X) g = me - WHEEL_X; put(g, 0); ground_to(&g, me - WHEEL_X); cyclist(me, t); g = me + WHEEL_X; const int rider = N;
+    const float up = smooth(77.1f, 77.6f, bar) * (1 - smooth(cat_x - 175, cat_x - 95, me));
+    if (g < cat_x) { ground_to(&g, cat_x); const int from = N; cat(cat_x, t); for (int i = from; i < N; i++) p[i].y = 240 - (240 - p[i].y) * up; g = cat_x + 38; }
+    if (g < end) ground_to(&g, end); home = -1;
+    const float in = smooth(79.35f, 80, bar); (void)rider;
+    for (int i = 0; i < N; i++) { const float x = 800 - p[i].x; p[i] = at(mixf(x, 100, in), mixf(p[i].y, 240, in), mixf(3.4f, 6, in), .85f, mixf(hue_at(x), 20, in)); }
     return N;
 }
 
@@ -307,7 +324,7 @@ bool scenes_init(void) {
     for (int k = 0; k <= FINEST; k++) { const int n = 15 << (2 * k); if (!(hx[k] = plat_big((size_t)n * 4)) || !(hy[k] = plat_big((size_t)n * 4))) return false; for (int i = 0; i < n; i++) hilbert(k, (uint32_t)i, &hx[k][i], &hy[k][i]); }
     { const int n = 15 << (2 * FINEST); const float *x = hx[FINEST], *y = hy[FINEST]; if (!(bends = plat_big((size_t)n * 2))) return false; for (int i = 0; i < n; i++) if (!i || i == n - 1 || fabsf(x[i - 1] + x[i + 1] - 2 * x[i]) + fabsf(y[i - 1] + y[i + 1] - 2 * y[i]) > .1f) bends[nbends++] = (uint16_t)i; }
     ea = plat_big(EYE_N * 4); er = plat_big(EYE_N * 4); fibre = plat_fast(256); if (!ea || !er || !fibre) return false;
-    const float pitch = 9.0f; float len = 0; for (int i = 0; i < EYE_N; i++) { const float a = sqrtf(2 * len * PI2 / pitch), r = pitch * a / PI2; ea[i] = r * fcos(a); er[i] = r * fsin(a); len += 3.6f + .046f * r; }     // short pieces where it turns fast
+    const float pitch = 9.4f; float len = 0; for (int i = 0; i < EYE_N; i++) { const float a = sqrtf(2 * len * PI2 / pitch), r = pitch * a / PI2; ea[i] = r * fcos(a); er[i] = r * fsin(a); len += 3.8f + .050f * r; }     // short pieces where it turns fast
     for (int i = 0; i < 256; i++) { float v = 0; for (int o = 0; o < 4; o++) { const int q = 16 >> o; const float f = (float)i / (float)q; const int j = (int)f; v += mixf(hashf((uint32_t)(j % (256 / q) + o * 512)), hashf((uint32_t)((j + 1) % (256 / q) + o * 512)), f - (float)j) * (o < 2 ? .3f : .2f); } fibre[i] = (uint8_t)(255 * clampf(v * 1.3f - .15f, 0, 1)); }
     { uint8_t* m = plat_fast(SKIN_W * SKIN_H); eye.open = eye.shut = 1; if (!m) return false; for (int y = 0; y < SKIN_H; y++) for (int x = 0; x < SKIN_W; x++) { float q; m[y * SKIN_W + x] = (uint8_t)(255 * eye_dark((float)x * 2 - 407, (float)y * 2 - 261, &q)); } skin_map = m; }
     return true;

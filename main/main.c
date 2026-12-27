@@ -36,6 +36,7 @@
 #include "panel.h"
 #include "tpk_crashlog.h"
 #if TEST
+#include <dirent.h>
 #include "esp_vfs_fat.h"
 #endif
 static const char TAG[] = "unbroken";
@@ -113,7 +114,6 @@ static void keys(QueueHandle_t q) {
 }
 
 // ---- how many refreshes a picture of each scene stays: one is 60 a second ----
-static const uint8_t every[SCENES] = {1, 2, 2, 2, 2, 2, 2, 2, 2};
 static struct { uint32_t n, us, worst, points, draw, late; } sum[SCENES];
 static float stops[16]; static int nstops; static uint16_t* kept[16];
 #if TEST
@@ -130,6 +130,8 @@ static void film_task(void* arg) {
     panel_show(panel_free(), 0);
 #if TEST
     { wl_handle_t wl; const esp_vfs_fat_mount_config_t m = {.max_files = 3}; if (esp_vfs_fat_spiflash_mount_rw_wl("/int", "locfd", &m, &wl) != ESP_OK) ESP_LOGE(TAG, "No /int");
+      { DIR* d = opendir("/int/unbroken"); struct dirent* e; char name[300]; if (d) { while ((e = readdir(d))) if (!strncasecmp(e->d_name, "shot-", 5)) { snprintf(name, sizeof name, "/int/unbroken/%s", e->d_name); remove(name); } closedir(d); } }      // the last run's
+
       ESP_LOGI(TAG, "RESULT vectors against C: %d of 256000 pixels differ", line_test());
       FILE* f = fopen("/int/unbroken/run.txt", "r"); char list[128] = "", first[8] = ""; if (f && fscanf(f, "%7s", first) == 1 && !strcmp(first, "bench")) {
           float b; while (song_make()) tpk_crashlog_progress(); ESP_LOGI(TAG, "RESULT the song alone: %u ms", (unsigned)((now_us() - a) / 1000));
@@ -137,6 +139,8 @@ static void film_task(void* arg) {
                   v[0] += (uint32_t)(y - x); v[1] += film_us_points; v[2] += line_stats.us_bin; v[3] += line_stats.us_draw; v[4] += line_stats.ink[0]; v[5] += line_stats.ink[1]; v[6] += line_stats.post[0]; v[7] += line_stats.colour[0]; v[8] += line_stats.colour[1]; v[9] += (uint32_t)(z - y); tpk_crashlog_progress(); }
               ESP_LOGI(TAG, "BENCH bar %5.1f %-7s %6.2f ms: points %5.2f bin %5.2f draw %6.2f (ink %6.2f %6.2f post %5.2f colour %5.2f %5.2f) flip %5.2f | %5u segs %7u px %4u cells", b, film_names[film_scene(b * BAR)], v[0] / 1e4f, v[1] / 1e4f, v[2] / 1e4f, v[3] / 1e4f, v[4] / 1e4f, v[5] / 1e4f, v[6] / 1e4f, v[7] / 1e4f, v[8] / 1e4f, v[9] / 1e4f, (unsigned)line_stats.segments, (unsigned)line_stats.pixels, (unsigned)line_stats.cells); }
           leave(); }
+      if (!strcmp(first, "crash")) abort();
+      if (!strcmp(first, "hang")) for (;;) vTaskDelay(1);
       if (f) { rewind(f); if (fscanf(f, "%f %f %127s", &from, &to, list) >= 2) to *= BAR; else to = 1e9f; from *= BAR; fclose(f); for (char* c = list; *c && nstops < 16;) { char* e; stops[nstops] = strtof(c, &e); if (e == c) break; if ((kept[nstops] = plat_big(W * H * 2))) nstops++; c = *e == ',' ? e + 1 : e; } }
       ESP_LOGI(TAG, "AUTORUN from %.1f s to %.1f s, %d pictures kept", from, minf(to, T_END), nstops); }
 #endif
@@ -148,8 +152,8 @@ static void film_task(void* arg) {
     ESP_LOGI(TAG, "Ready in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", (int)((now_us() - a) / 1000), (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     uint32_t last = panel_refreshes() + 1, pictures = 0, sec = 0, all_late = 0; int64_t beat = now_us(), began = beat; int stop_i = 0; float slowest = 1e9f; uint32_t sec_us = 0, sec_worst = 0, sec_pts = 0;
     for (;;) {
-        keys(q); const int i = panel_free(); const uint32_t c = panel_refreshes(); float t = film_time(panel_time(last)); const int s0 = film_scene(maxf(t, 0));
-        uint32_t want = last + every[s0]; if ((int32_t)(want - c) < 2) want = c + 2; t = maxf(film_time(panel_time(want)), 0); if (t >= to || t >= T_END) break;
+        keys(q); const int i = panel_free(); const uint32_t c = panel_refreshes(); float t = film_time(panel_time(last));
+        uint32_t want = last + film_pace(maxf(t, 0)); if ((int32_t)(want - c) < 2) want = c + 2; t = maxf(film_time(panel_time(want)), 0); if (t >= to || t >= T_END) break;
         const int64_t x = now_us(); film_frame(t, panel_buffer(i), &had[i], &lights); const uint32_t us = (uint32_t)(now_us() - x); const uint32_t got = panel_show(i, want); const int s = film_scene(t);
         const bool late = got != want && pictures > 3; sum[s].n++; sum[s].us += us; if (us > sum[s].worst) sum[s].worst = us; sum[s].points += film_us_points; sum[s].draw += line_stats.us_draw + line_stats.us_bin; sum[s].late += late; all_late += late; last = got; pictures++; sec++; sec_us += us; sec_pts += film_us_points; if (us > sec_worst) sec_worst = us;
 #if TEST

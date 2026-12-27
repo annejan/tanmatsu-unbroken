@@ -12,3 +12,4 @@ desktop/wav
 __pycache__/
 build.log
 desktop/lpsim
+/desktop/film
