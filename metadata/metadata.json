@@ -1,6 +1,7 @@
 {
   "name": "Unbroken",
   "description": "A demoscene demo of three minutes that is one single line from the first second to the last. It hums and writes and goes for a walk and is a record and a spring and a jumper. Everything is made by the program itself: no files and no card.",
+  "repository_url": "https://github.com/annejan/tanmatsu-unbroken",
   "categories": [
     "demo"
   ],

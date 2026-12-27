@@ -65,10 +65,10 @@ to the launcher. On the badge since 06:16: the release build, 365232 bytes, 6 Ap
 
 ## Not tested
 
-- The sound by ear, on the badge or anywhere: the owner slept. The release build was never started.
-- Leaving by a key or the power button: nobody was there to press one.
-- The panel by eye or camera: the turn is from the framebuffer and the PPA's rule, not from a photo.
-- The Konsool, headphones, and a badge with a card in it.
+The owner watched the release build on the badge on 2026-12-27, with sound and with a card in the slot, and approved the release.
+
+- Leaving by a key or the power button: nobody has confirmed it.
+- The Konsool and headphones.
 
 ## Lessons for the skill
 
